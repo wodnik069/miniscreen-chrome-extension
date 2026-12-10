@@ -139,6 +139,54 @@ body::-webkit-scrollbar-thumb,
   border-color: var(--border-strong);
 }
 
+/* Active PiP banner when viewing a different video tab */
+.other-pip-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 11px;
+  background: rgba(34, 211, 238, 0.11);
+  border: 1px solid rgba(34, 211, 238, 0.3);
+}
+
+.other-pip-info {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.other-pip-label {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #67e8f9;
+}
+
+.other-pip-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mini-btn.danger-btn {
+  background: rgba(244, 63, 94, 0.18);
+  border-color: rgba(244, 63, 94, 0.45);
+  color: #fecdd3;
+  flex-shrink: 0;
+}
+
+.mini-btn.danger-btn:hover {
+  background: rgba(244, 63, 94, 0.34);
+  border-color: rgba(244, 63, 94, 0.8);
+}
+
 /* Cards */
 .card {
   background: rgba(20, 24, 41, 0.9);

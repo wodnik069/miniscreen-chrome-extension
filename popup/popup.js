@@ -2,7 +2,7 @@
 
 const DEFAULT_SETTINGS = {
   autoPip: true,
-  autoExitOnReturn: true,
+  autoExitOnReturn: false,
   showHoverButton: true,
   buttonPosition: 'top-center',
   disabledSites: [],
@@ -60,6 +60,9 @@ const els = {
   hlpAutostart: document.getElementById('hlp-autostart'),
   hlpPinNow: document.getElementById('hlp-pin-now'),
   opBtns: Array.from(document.querySelectorAll('.op-btn')),
+  otherPipBanner: document.getElementById('other-pip-banner'),
+  otherPipTitle: document.getElementById('other-pip-title'),
+  otherPipClose: document.getElementById('other-pip-close'),
 };
 
 // Self-contained synchronous PiP toggle injected directly from popup button click
@@ -147,8 +150,15 @@ function renderHero(entry) {
   els.videoTitle.title = entry.title || '';
 
   // Primary CTA button
+  const otherTabInPip = Boolean(
+    popupState && popupState.activePip && popupState.activePip.tabId !== entry.tabId
+  );
   els.primaryPipBtn.classList.toggle('is-active', Boolean(m.inPiP));
-  els.primaryPipLabel.textContent = m.inPiP ? 'Закрыть мини-окно' : 'Открыть в мини-окне';
+  els.primaryPipLabel.textContent = m.inPiP
+    ? 'Закрыть мини-окно'
+    : otherTabInPip
+    ? 'Переключить мини-окно сюда'
+    : 'Открыть в мини-окне';
 
   // Play / pause
   els.iconPlay.classList.toggle('hidden', Boolean(m.playing));
@@ -324,7 +334,7 @@ function triggerPiPOnTarget(entry) {
       if (res && res.ok) {
         showFeedback(res.action === 'exited' ? 'Мини-окно закрыто' : 'Мини-окно открыто поверх всех окон!');
         if (res.action === 'entered') {
-          chrome.runtime.sendMessage({ type: 'HELPER_PIN_NOW' });
+          chrome.runtime.sendMessage({ type: 'HELPER_PIN_NOW', forceRescan: true });
         }
         refreshPopupState();
         return;
@@ -401,6 +411,15 @@ function refreshPopupState() {
       (state.mediaTabs && state.mediaTabs[0]) ||
       null;
 
+    // Show separate quick-close banner if another tab owns the active PiP while viewing this video tab
+    if (state.activePip && primary && state.activePip.tabId !== primary.tabId) {
+      els.otherPipTitle.textContent = state.activePip.title || state.activePip.host || 'Другая вкладка';
+      els.otherPipTitle.title = state.activePip.title || '';
+      els.otherPipBanner.classList.remove('hidden');
+    } else {
+      els.otherPipBanner.classList.add('hidden');
+    }
+
     renderHero(primary);
     renderOtherTabs(state);
     renderSettingsUI();
@@ -410,6 +429,11 @@ function refreshPopupState() {
 // =========================================================================
 // Event Listeners
 // =========================================================================
+
+els.otherPipClose.addEventListener('click', () => {
+  if (!popupState || !popupState.activePip) return;
+  triggerPiPOnTarget(popupState.activePip);
+});
 
 els.primaryPipBtn.addEventListener('click', () => {
   if (!heroTarget) return;

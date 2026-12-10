@@ -7,8 +7,21 @@
   const state = {
     autoPip: true,
     enabledForSite: true,
+    ownedByOtherTab: false,
+    suppressUntil: 0,
     siteHandler: null,
   };
+
+  let suppressRestoreTimer = null;
+
+  function isAutoPipAllowed() {
+    return (
+      state.autoPip &&
+      state.enabledForSite &&
+      !state.ownedByOtherTab &&
+      Date.now() >= state.suppressUntil
+    );
+  }
 
   function collectVideos(root, result = []) {
     if (!root) return result;
@@ -86,7 +99,8 @@
       : null;
 
   async function miniScreenAutoPipHandler(details) {
-    if (!state.autoPip || !state.enabledForSite) return;
+    // Never hijack an active PiP window owned by another tab or during an intentional tab switch
+    if (!isAutoPipAllowed()) return;
     if (document.pictureInPictureElement) return;
 
     // Notify isolated content script that PiP is being entered automatically
@@ -116,17 +130,19 @@
   function applyAutoPipRegistration() {
     if (!origSetActionHandler || !('mediaSession' in navigator)) return;
     try {
-      if (state.autoPip && state.enabledForSite) {
+      if (isAutoPipAllowed()) {
         origSetActionHandler.call(
           navigator.mediaSession,
           'enterpictureinpicture',
           miniScreenAutoPipHandler
         );
       } else {
+        // Explicitly unregister so Chrome cannot trigger Auto-PiP on this tab
+        // while another tab owns the mini-window or during tab handoff!
         origSetActionHandler.call(
           navigator.mediaSession,
           'enterpictureinpicture',
-          state.siteHandler || null
+          null
         );
       }
     } catch (_) {
@@ -135,18 +151,22 @@
   }
 
   // Intercept MediaSession.setActionHandler so sites (YouTube/Twitch/Kick)
-  // cannot silently clear our Auto-PiP handler while Auto-PiP is enabled.
+  // respect our multi-tab PiP coordination.
   if (origSetActionHandler) {
     try {
       MediaSession.prototype.setActionHandler = function (action, handler) {
         if (action === 'enterpictureinpicture') {
           state.siteHandler = typeof handler === 'function' ? handler : null;
-          if (state.autoPip && state.enabledForSite) {
+          if (isAutoPipAllowed()) {
             return origSetActionHandler.call(
               this,
               'enterpictureinpicture',
               miniScreenAutoPipHandler
             );
+          }
+          // When another tab owns PiP or Auto-PiP is disabled/suppressed, block site Auto-PiP hijack too
+          if (state.ownedByOtherTab || Date.now() < state.suppressUntil || !state.autoPip) {
+            return origSetActionHandler.call(this, 'enterpictureinpicture', null);
           }
         }
         return origSetActionHandler.call(this, action, handler);
@@ -156,7 +176,7 @@
     }
   }
 
-  // Listen for configuration updates from isolated content script
+  // Listen for configuration & global multi-tab state updates from isolated content script
   document.addEventListener('miniscreen:config', (event) => {
     const detail = event && event.detail;
     if (!detail || typeof detail !== 'object') return;
@@ -164,6 +184,21 @@
     if (typeof detail.enabledForSite === 'boolean') {
       state.enabledForSite = detail.enabledForSite;
     }
+    if (typeof detail.ownedByOtherTab === 'boolean') {
+      state.ownedByOtherTab = detail.ownedByOtherTab;
+    }
+    if (typeof detail.suppressUntil === 'number') {
+      state.suppressUntil = Math.max(state.suppressUntil, detail.suppressUntil);
+    }
+
+    clearTimeout(suppressRestoreTimer);
+    const remaining = state.suppressUntil - Date.now();
+    if (remaining > 0) {
+      suppressRestoreTimer = setTimeout(() => {
+        applyAutoPipRegistration();
+      }, remaining + 50);
+    }
+
     applyAutoPipRegistration();
   });
 
@@ -172,9 +207,7 @@
     const target = event.target;
     if (target && target.tagName === 'VIDEO') {
       unlockVideo(target);
-      if (state.autoPip && state.enabledForSite) {
-        applyAutoPipRegistration();
-      }
+      applyAutoPipRegistration();
     }
   };
 

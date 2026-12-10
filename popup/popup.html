@@ -28,6 +28,15 @@
       </button>
     </header>
 
+    <!-- Active PiP from another tab banner -->
+    <div id="other-pip-banner" class="other-pip-banner hidden">
+      <div class="other-pip-info">
+        <span class="other-pip-label">Сейчас в мини-окне:</span>
+        <span id="other-pip-title" class="other-pip-title">Вкладка</span>
+      </div>
+      <button id="other-pip-close" class="mini-btn danger-btn" type="button">Закрыть</button>
+    </div>
+
     <!-- Main Hero Video Card -->
     <section id="hero-card" class="card hero-card">
       <div id="hero-empty" class="hero-empty hidden">
@@ -202,7 +211,7 @@
           <span class="toggle-title">Возвращать в плеер на вкладке</span>
           <span class="toggle-sub">Закрывать авто-окно при возврате на вкладку видео</span>
         </div>
-        <input id="opt-autoexit" class="switch" type="checkbox" checked />
+        <input id="opt-autoexit" class="switch" type="checkbox" />
       </label>
 
       <label class="toggle-row">

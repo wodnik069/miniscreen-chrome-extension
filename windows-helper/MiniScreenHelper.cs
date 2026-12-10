@@ -328,7 +328,7 @@ namespace MiniScreenHelper
             }
         }
 
-        public void AttachTo(IntPtr sourceHwnd)
+        public void AttachTo(IntPtr sourceHwnd, bool forceRebind = false)
         {
             if (sourceHwnd == IntPtr.Zero || !Native.IsWindow(sourceHwnd))
             {
@@ -342,12 +342,12 @@ namespace MiniScreenHelper
                 return;
             }
 
-            bool sourceChanged = (_sourceHwnd != sourceHwnd || _thumb == IntPtr.Zero);
+            bool sourceChanged = (forceRebind || _sourceHwnd != sourceHwnd || _thumb == IntPtr.Zero);
             if (sourceChanged)
             {
                 UnregisterThumb();
+                if (_sourceHwnd != sourceHwnd) _userMoved = false;
                 _sourceHwnd = sourceHwnd;
-                _userMoved = false;
             }
 
             if (!Visible)
@@ -732,10 +732,10 @@ namespace MiniScreenHelper
             }
         }
 
-        private IntPtr FindChromePipWindow()
+        private IntPtr FindChromePipWindow(bool forceRescan = false)
         {
-            // Fast path: check cached HWND first
-            if (_currentPipHwnd != IntPtr.Zero && IsChromePipCandidate(_currentPipHwnd))
+            // Fast path: check cached HWND first unless a tab switch / rescan was requested
+            if (!forceRescan && _currentPipHwnd != IntPtr.Zero && IsChromePipCandidate(_currentPipHwnd))
             {
                 return _currentPipHwnd;
             }
@@ -749,6 +749,12 @@ namespace MiniScreenHelper
             {
                 if (!Native.IsWindowVisible(h) || Native.IsIconic(h)) return true;
                 if (overlayHandle != IntPtr.Zero && h == overlayHandle) return true;
+
+                int cloaked = 0;
+                if (Native.DwmGetWindowAttribute(h, Native.DWMWA_CLOAKED, out cloaked, 4) == 0 && cloaked != 0)
+                {
+                    return true;
+                }
 
                 uint pid;
                 Native.GetWindowThreadProcessId(h, out pid);
@@ -951,9 +957,9 @@ namespace MiniScreenHelper
             _originalPipExStyle = 0;
         }
 
-        private void TickWatchdog(bool forceNow)
+        private void TickWatchdog(bool forceNow, bool forceRescan = false)
         {
-            IntPtr pip = FindChromePipWindow();
+            IntPtr pip = FindChromePipWindow(forceRescan);
             bool stateChanged = (pip != _currentPipHwnd);
             _currentPipHwnd = pip;
 
@@ -977,11 +983,11 @@ namespace MiniScreenHelper
             {
                 RestorePipWindowStyles();
                 _dwmOverlay.Configure(_clickThrough, _opacityPercent);
-                _dwmOverlay.AttachTo(pip);
+                _dwmOverlay.AttachTo(pip, forceRescan);
 
-                if (forceNow || IsCoveredInZOrder(_dwmOverlay.Handle, IntPtr.Zero))
+                if (forceNow || forceRescan || IsCoveredInZOrder(_dwmOverlay.Handle, IntPtr.Zero))
                 {
-                    ForceRaiseWindow(_dwmOverlay.Handle, forceNow);
+                    ForceRaiseWindow(_dwmOverlay.Handle, forceNow || forceRescan);
                     _dwmOverlay.SyncSourceBehindOverlay();
                 }
             }
@@ -993,9 +999,9 @@ namespace MiniScreenHelper
                 IntPtr fg = Native.GetForegroundWindow();
                 IntPtr overlayHandle = _dwmOverlay.IsHandleCreated ? _dwmOverlay.Handle : IntPtr.Zero;
                 bool covered = (fg != pip) && IsCoveredInZOrder(pip, overlayHandle);
-                if (forceNow || covered)
+                if (forceNow || forceRescan || covered)
                 {
-                    ForceRaiseWindow(pip, forceNow);
+                    ForceRaiseWindow(pip, forceNow || forceRescan);
                 }
             }
         }
@@ -1179,7 +1185,8 @@ namespace MiniScreenHelper
                 {
                     if (path == "/pin-now")
                     {
-                        TickWatchdog(true);
+                        bool? rescan = ParseBoolField(body, "forceRescan");
+                        TickWatchdog(true, rescan.HasValue && rescan.Value);
                     }
                     else if (path == "/config" && req.HttpMethod == "POST")
                     {
@@ -1201,7 +1208,7 @@ namespace MiniScreenHelper
 
                     bool hasPip = _currentPipHwnd != IntPtr.Zero && Native.IsWindow(_currentPipHwnd);
                     json = string.Format(
-                        "{{\"ok\":true,\"version\":\"1.1.0\",\"pipDetected\":{0},\"topmostLock\":{1},\"dwmOverlayMode\":{2},\"forceDwmLayer\":{3},\"clickThrough\":{4},\"opacityPercent\":{5},\"autostart\":{6},\"raiseCount\":{7}}}",
+                        "{{\"ok\":true,\"version\":\"1.2.0\",\"pipDetected\":{0},\"topmostLock\":{1},\"dwmOverlayMode\":{2},\"forceDwmLayer\":{3},\"clickThrough\":{4},\"opacityPercent\":{5},\"autostart\":{6},\"raiseCount\":{7}}}",
                         hasPip ? "true" : "false",
                         _topmostLock ? "true" : "false",
                         _dwmOverlayMode ? "true" : "false",

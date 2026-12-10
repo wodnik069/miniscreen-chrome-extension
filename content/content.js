@@ -6,7 +6,7 @@
 
   const DEFAULT_SETTINGS = {
     autoPip: true,
-    autoExitOnReturn: true,
+    autoExitOnReturn: false,
     showHoverButton: true,
     buttonPosition: 'top-center', // 'top-center' | 'top-right' | 'bottom-right'
     disabledSites: [],
@@ -16,7 +16,15 @@
   let siteDisabled = false;
   let dismissedForSession = false;
 
+  // Multi-tab coordination state synced from background.js
+  let ownedByOtherTab = false;
+  let suppressAutoPipUntil = 0;
+  let ignoreAutoExitUntil = 0;
+
   const trackedVideos = new WeakSet();
+  const pendingRestoreVideos = new Set();
+  const videoLastPlayingAt = new WeakMap();
+  const videoNeedsResumeOnReturn = new WeakMap();
   let lastAutoPipSignalAt = 0;
   let pipTriggerMode = 'manual'; // 'auto' | 'manual'
   let activePipVideo = null;
@@ -59,6 +67,8 @@
           detail: {
             autoPip: Boolean(settings.autoPip),
             enabledForSite: !siteDisabled,
+            ownedByOtherTab: Boolean(ownedByOtherTab),
+            suppressUntil: suppressAutoPipUntil,
           },
         })
       );
@@ -66,6 +76,19 @@
     if (!settings.showHoverButton || siteDisabled) {
       hideHoverButton(true);
     }
+  }
+
+  function hydrateGlobalPipState() {
+    try {
+      chrome.runtime.sendMessage({ type: 'GET_GLOBAL_PIP_STATE' }, (res) => {
+        if (chrome.runtime.lastError || !res) return;
+        ownedByOtherTab = Boolean(res.ownedByOtherTab);
+        if (typeof res.suppressAutoPipUntil === 'number') {
+          suppressAutoPipUntil = Math.max(suppressAutoPipUntil, res.suppressAutoPipUntil);
+        }
+        syncConfigToMainWorld();
+      });
+    } catch (_) {}
   }
 
   function loadSettings() {
@@ -123,6 +146,61 @@
     return out;
   }
 
+  // Force Chromium's GPU video layer to cleanly rebind back into the page player
+  // after leaving PiP (especially when evicted in a background tab by another tab).
+  function restoreVideoSurface(video, opts = {}) {
+    if (!video || !video.isConnected) return;
+    if (document.pictureInPictureElement === video) return;
+
+    const tryResume = Boolean(opts.tryResume);
+
+    try {
+      const prevTransform = video.style.transform;
+      video.style.transform = 'translateZ(0.001px)';
+      void video.offsetHeight;
+      video.style.transform = prevTransform;
+    } catch (_) {}
+
+    try {
+      window.dispatchEvent(new Event('resize'));
+    } catch (_) {}
+
+    const isLive = detectLiveStream(video);
+    const lastPlayAt = videoLastPlayingAt.get(video) || 0;
+    const wasPlayingRecently = Date.now() - lastPlayAt < 15000;
+    const shouldResume = Boolean(videoNeedsResumeOnReturn.get(video)) || wasPlayingRecently;
+
+    if (video.paused && !video.ended && video.readyState >= 2) {
+      if (tryResume && shouldResume && !ownedByOtherTab) {
+        videoNeedsResumeOnReturn.delete(video);
+        video.play().catch(() => {});
+      } else if (!isLive && Number.isFinite(video.currentTime)) {
+        // Nudge decoder to repaint the paused frame on the page canvas instead of a black box
+        try {
+          const t = video.currentTime;
+          video.currentTime = t;
+        } catch (_) {}
+      }
+    } else if (!video.paused) {
+      videoNeedsResumeOnReturn.delete(video);
+    }
+  }
+
+  function scheduleRestoreForVideo(video, tryResume = false) {
+    if (!video || !video.isConnected) return;
+    if (document.visibilityState === 'visible') {
+      pendingRestoreVideos.delete(video);
+      restoreVideoSurface(video, { tryResume });
+      setTimeout(() => {
+        if (document.visibilityState === 'visible' && document.pictureInPictureElement !== video) {
+          restoreVideoSurface(video, { tryResume: false });
+        }
+      }, 160);
+    } else {
+      pendingRestoreVideos.add(video);
+    }
+  }
+
   function unlockVideo(video) {
     if (!video) return;
     try {
@@ -136,13 +214,24 @@
       // Ignore
     }
 
+    if (!video.paused && !video.ended) {
+      videoLastPlayingAt.set(video, Date.now());
+    }
+
     if (trackedVideos.has(video)) return;
     trackedVideos.add(video);
 
     video.addEventListener('enterpictureinpicture', () => {
       activePipVideo = video;
+      pendingRestoreVideos.delete(video);
+      if (!video.paused && !video.ended) {
+        videoLastPlayingAt.set(video, Date.now());
+        videoNeedsResumeOnReturn.set(video, true);
+      }
       if (Date.now() - lastAutoPipSignalAt < 2500) {
         pipTriggerMode = 'auto';
+      } else {
+        pipTriggerMode = 'manual';
       }
       dismissGesturePrompt();
       updateHoverButtonLabel();
@@ -153,18 +242,36 @@
       if (activePipVideo === video) {
         activePipVideo = null;
       }
+      const wasActive =
+        !video.paused ||
+        Date.now() - (videoLastPlayingAt.get(video) || 0) < 15000 ||
+        Boolean(videoNeedsResumeOnReturn.get(video));
+      if (wasActive) {
+        videoNeedsResumeOnReturn.set(video, true);
+      }
       pipTriggerMode = 'manual';
       updateHoverButtonLabel();
       reportStateToBackground(true);
+      scheduleRestoreForVideo(video, !ownedByOtherTab);
     });
 
-    const onMediaChange = () => reportStateToBackground(false);
+    const markPlaying = () => {
+      if (!video.paused && !video.ended) {
+        videoLastPlayingAt.set(video, Date.now());
+      }
+    };
+
+    const onMediaChange = () => {
+      markPlaying();
+      reportStateToBackground(false);
+    };
     video.addEventListener('play', onMediaChange);
     video.addEventListener('playing', onMediaChange);
-    video.addEventListener('pause', onMediaChange);
-    video.addEventListener('ended', onMediaChange);
-    video.addEventListener('volumechange', onMediaChange);
-    video.addEventListener('loadedmetadata', onMediaChange);
+    video.addEventListener('timeupdate', markPlaying);
+    video.addEventListener('pause', () => reportStateToBackground(false));
+    video.addEventListener('ended', () => reportStateToBackground(false));
+    video.addEventListener('volumechange', () => reportStateToBackground(false));
+    video.addEventListener('loadedmetadata', () => reportStateToBackground(false));
   }
 
   function isVideoVisible(video, minW = 80, minH = 50) {
@@ -312,6 +419,9 @@
     }
 
     unlockVideo(video);
+    if (mode === 'manual') {
+      lastAutoPipSignalAt = 0;
+    }
     pipTriggerMode = mode;
 
     // Call requestPictureInPicture synchronously to preserve transient user activation
@@ -352,13 +462,25 @@
     return togglePiP(null, 'manual');
   };
 
-  // Auto-exit PiP when returning to the video's tab (only when opened via Auto-PiP)
+  // On returning to this tab:
+  // 1) Restore any video surface that was evicted from PiP while hidden so picture always returns cleanly
+  // 2) Only auto-exit PiP if explicitly enabled, opened via Auto-PiP, and NOT triggered by closing another tab
   document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible') return;
+
+    if (pendingRestoreVideos.size > 0) {
+      const toRestore = Array.from(pendingRestoreVideos);
+      pendingRestoreVideos.clear();
+      for (const v of toRestore) {
+        scheduleRestoreForVideo(v, !ownedByOtherTab);
+      }
+    }
+
     if (
-      document.visibilityState === 'visible' &&
       document.pictureInPictureElement &&
       settings.autoExitOnReturn &&
-      pipTriggerMode === 'auto'
+      pipTriggerMode === 'auto' &&
+      Date.now() >= ignoreAutoExitUntil
     ) {
       document.exitPictureInPicture().catch(() => {});
     }
@@ -805,6 +927,7 @@
     'play',
     (e) => {
       if (e.target && e.target.tagName === 'VIDEO') {
+        videoLastPlayingAt.set(e.target, Date.now());
         unlockVideo(e.target);
         reportStateToBackground(true);
       }
@@ -831,6 +954,49 @@
 
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (!message || !message.type) return;
+
+    if (message.type === 'GLOBAL_PIP_STATE') {
+      ownedByOtherTab = Boolean(message.ownedByOtherTab);
+      if (typeof message.suppressAutoPipUntil === 'number') {
+        suppressAutoPipUntil = Math.max(suppressAutoPipUntil, message.suppressAutoPipUntil);
+      }
+      syncConfigToMainWorld();
+      sendResponse({ ok: true });
+      return;
+    }
+
+    if (message.type === 'SUPPRESS_AUTOPIP') {
+      const ms = Math.max(500, Number(message.durationMs) || 3000);
+      suppressAutoPipUntil = Math.max(suppressAutoPipUntil, Date.now() + ms);
+      syncConfigToMainWorld();
+      sendResponse({ ok: true });
+      return;
+    }
+
+    if (message.type === 'OTHER_TAB_CLOSED') {
+      ignoreAutoExitUntil = Date.now() + 2500;
+      sendResponse({ ok: true });
+      return;
+    }
+
+    if (message.type === 'RESTORE_AFTER_PIP_HANDOFF') {
+      const target = activePipVideo || findBestVideo();
+      if (document.pictureInPictureElement) {
+        document.exitPictureInPicture().catch(() => {});
+      }
+      if (target) {
+        if (
+          !target.paused ||
+          Date.now() - (videoLastPlayingAt.get(target) || 0) < 15000 ||
+          Boolean(videoNeedsResumeOnReturn.get(target))
+        ) {
+          videoNeedsResumeOnReturn.set(target, true);
+        }
+        scheduleRestoreForVideo(target, false);
+      }
+      sendResponse({ ok: true });
+      return;
+    }
 
     if (message.type === 'GET_FRAME_MEDIA') {
       sendResponse(getBestVideoSummary());
@@ -920,5 +1086,6 @@
 
   // Boot
   loadSettings();
+  hydrateGlobalPipState();
   scanVideosDebounced();
 })();

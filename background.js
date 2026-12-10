@@ -2,10 +2,11 @@
 
 const DEFAULT_SETTINGS = {
   autoPip: true,
-  autoExitOnReturn: true,
+  autoExitOnReturn: false,
   showHoverButton: true,
   buttonPosition: 'top-center',
   disabledSites: [],
+  settingsVersion: 2,
 };
 
 const HELPER_URL = 'http://127.0.0.1:47891';
@@ -33,13 +34,14 @@ async function helperRequest(path, method = 'GET', bodyObj = null) {
   }
 }
 
-function notifyHelperPinNow() {
-  helperRequest('/pin-now', 'POST', {}).catch(() => {});
+function notifyHelperPinNow(forceRescan = false) {
+  helperRequest('/pin-now', 'POST', { forceRescan: Boolean(forceRescan) }).catch(() => {});
 }
 
 // In-memory cache synced with chrome.storage.session so synchronous handlers
 // (like chrome.commands & chrome.contextMenus) never await before executeScript.
 let activePipTarget = null; // { tabId, frameId } | null
+let globalSuppressAutoPipUntil = 0;
 const tabBestFrame = new Map(); // tabId -> { frameId, playing, inPiP, updatedAt }
 
 function hydrateSessionState() {
@@ -70,11 +72,54 @@ function persistTabBestFrames() {
   chrome.storage.session.set({ tabBestFrames: obj }).catch(() => {});
 }
 
+function broadcastGlobalPipState(extraSuppressMs = 0) {
+  if (extraSuppressMs > 0) {
+    globalSuppressAutoPipUntil = Math.max(globalSuppressAutoPipUntil, Date.now() + extraSuppressMs);
+  }
+  const pipTabId = activePipTarget ? activePipTarget.tabId : null;
+  chrome.tabs
+    .query({ url: ['http://*/*', 'https://*/*'] })
+    .then((tabs) => {
+      for (const tab of tabs) {
+        if (!tab.id) continue;
+        chrome.tabs
+          .sendMessage(
+            tab.id,
+            {
+              type: 'GLOBAL_PIP_STATE',
+              pipActive: Boolean(pipTabId),
+              ownedByOtherTab: Boolean(pipTabId && tab.id !== pipTabId),
+              suppressAutoPipUntil: globalSuppressAutoPipUntil,
+            },
+            { frameId: 0 }
+          )
+          .catch(() => {});
+      }
+    })
+    .catch(() => {});
+}
+
 function savePipTarget(target) {
+  const prev = activePipTarget;
+  const switchedTabs = Boolean(prev && target && prev.tabId !== target.tabId);
   activePipTarget = target;
   updateBadge(Boolean(target));
   if (chrome.storage && chrome.storage.session) {
     chrome.storage.session.set({ activePipTarget: target || null }).catch(() => {});
+  }
+
+  broadcastGlobalPipState(switchedTabs ? 1200 : 0);
+
+  // If PiP moved from Tab 1 to Tab 2, ensure Tab 1 restores its in-page video cleanly
+  if (switchedTabs && prev && prev.tabId) {
+    chrome.tabs
+      .sendMessage(
+        prev.tabId,
+        { type: 'RESTORE_AFTER_PIP_HANDOFF' },
+        typeof prev.frameId === 'number' ? { frameId: prev.frameId } : undefined
+      )
+      .catch(() => {});
+    notifyHelperPinNow(true);
   }
 }
 
@@ -254,7 +299,13 @@ async function injectIntoExistingTabs() {
 
 chrome.runtime.onInstalled.addListener(() => {
   chrome.storage.local.get(DEFAULT_SETTINGS, (existing) => {
-    const merged = { ...DEFAULT_SETTINGS, ...(existing || {}) };
+    const stored = existing || {};
+    const merged = { ...DEFAULT_SETTINGS, ...stored };
+    // Migrate v1 installs so autoExitOnReturn defaults to false (prevents accidental PiP closing on tab close/switch)
+    if (!stored.settingsVersion || stored.settingsVersion < 2) {
+      merged.autoExitOnReturn = false;
+      merged.settingsVersion = 2;
+    }
     chrome.storage.local.set(merged);
   });
   setupContextMenu();
@@ -328,6 +379,17 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   }
   if (activePipTarget && activePipTarget.tabId === tabId) {
     savePipTarget(null);
+    notifyHelperPinNow(true);
+  } else if (activePipTarget && activePipTarget.tabId) {
+    // Another tab was closed: prevent the PiP tab from auto-exiting if Chrome shifts focus to it
+    chrome.tabs
+      .sendMessage(
+        activePipTarget.tabId,
+        { type: 'OTHER_TAB_CLOSED' },
+        typeof activePipTarget.frameId === 'number' ? { frameId: activePipTarget.frameId } : undefined
+      )
+      .catch(() => {});
+    notifyHelperPinNow(false);
   }
 });
 
@@ -501,6 +563,17 @@ function isLikelyMediaTab(tab) {
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message || !message.type) return;
 
+  if (message.type === 'GET_GLOBAL_PIP_STATE') {
+    const tabId = sender.tab && sender.tab.id;
+    const pipTabId = activePipTarget ? activePipTarget.tabId : null;
+    sendResponse({
+      pipActive: Boolean(pipTabId),
+      ownedByOtherTab: Boolean(pipTabId && tabId && tabId !== pipTabId),
+      suppressAutoPipUntil: globalSuppressAutoPipUntil,
+    });
+    return;
+  }
+
   if (message.type === 'FRAME_MEDIA_UPDATE') {
     const tabId = sender.tab && sender.tab.id;
     const frameId = typeof sender.frameId === 'number' ? sender.frameId : 0;
@@ -522,14 +595,17 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       }
 
       if (payload.inPiP) {
+        const isNewOwner =
+          !activePipTarget || activePipTarget.tabId !== tabId || activePipTarget.frameId !== frameId;
         savePipTarget({ tabId, frameId });
-        notifyHelperPinNow();
+        notifyHelperPinNow(isNewOwner);
       } else if (
         activePipTarget &&
         activePipTarget.tabId === tabId &&
         activePipTarget.frameId === frameId
       ) {
         savePipTarget(null);
+        notifyHelperPinNow(true);
       }
     }
     sendResponse({ ok: true });
@@ -632,7 +708,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.type === 'HELPER_PIN_NOW') {
-    helperRequest('/pin-now', 'POST', {}).then((res) => sendResponse(res));
+    helperRequest('/pin-now', 'POST', { forceRescan: Boolean(message.forceRescan) }).then((res) =>
+      sendResponse(res)
+    );
     return true;
   }
 
@@ -647,11 +725,24 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     const { tabId, windowId, frameId } = message;
     (async () => {
       try {
+        // Suppress Auto-PiP on currently active tab BEFORE switching so leaving Tab 1 doesn't hijack Tab 2!
+        broadcastGlobalPipState(3500);
+        const [curTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        if (curTab && curTab.id && curTab.id !== tabId) {
+          await chrome.tabs
+            .sendMessage(
+              curTab.id,
+              { type: 'SUPPRESS_AUTOPIP', durationMs: 3500 },
+              { frameId: 0 }
+            )
+            .catch(() => {});
+        }
+
         if (windowId) {
           await chrome.windows.update(windowId, { focused: true });
         }
         await chrome.tabs.update(tabId, { active: true });
-        // Show 1-click PiP prompt directly over the video on that tab
+        // Show 1-click PiP prompt directly over the video on the chosen tab
         chrome.tabs
           .sendMessage(
             tabId,
