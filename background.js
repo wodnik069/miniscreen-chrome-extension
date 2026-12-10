@@ -1,31 +1,40 @@
 'use strict';
 
-const WORKER_VERSION = '2.1.0';
+const WORKER_VERSION = '3.0.0';
 const DEFAULT_SETTINGS = {
-  windowMode: 'pip', // 'pip' (чистое мини-окно PiP) | 'multi' (несколько независимых окон)
+  windowMode: 'multi', // 'multi' (несколько безрамочных мини-окон) | 'pip' (1 окно Chrome PiP)
   showHoverButton: true,
   buttonPosition: 'top-center',
   disabledSites: [],
-  settingsVersion: 5,
+  settingsVersion: 6,
 };
 
 const HELPER_URL = 'http://127.0.0.1:47891';
-const MINI_WIN_WIDTH = 480;
-const MINI_WIN_HEIGHT = 296;
+// 496x356 popup -> after clipping ~76px Chrome top bar & ~16px window shadow borders,
+// the visible borderless mini-window is a crisp 16:9 ~480x270!
+const MINI_WIN_WIDTH = 496;
+const MINI_WIN_HEIGHT = 356;
 
-let cachedWindowMode = 'pip';
+const MINI_TAG_RE = /^\[MiniScreen(?:\s+#(\d+))?\]\s*/i;
+
+let cachedWindowMode = 'multi';
+let miniSeq = 0;
+
+function stripMiniTag(title) {
+  return String(title || '').replace(MINI_TAG_RE, '');
+}
 
 function loadCachedSettings() {
   chrome.storage.local.get(DEFAULT_SETTINGS, (stored) => {
     if (chrome.runtime.lastError || !stored) return;
-    cachedWindowMode = stored.windowMode === 'multi' ? 'multi' : 'pip';
+    cachedWindowMode = stored.windowMode === 'pip' ? 'pip' : 'multi';
   });
 }
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local') return;
   if (changes.windowMode && changes.windowMode.newValue) {
-    cachedWindowMode = changes.windowMode.newValue === 'multi' ? 'multi' : 'pip';
+    cachedWindowMode = changes.windowMode.newValue === 'pip' ? 'pip' : 'multi';
   }
 });
 
@@ -53,9 +62,9 @@ function notifyHelperState(payload) {
   helperRequest('/pip-state', 'POST', payload || {}).catch(() => {});
 }
 
-// Tracks BOTH native Chrome PiP (single borderless window) AND multi-window popups
+// Tracks BOTH native Chrome PiP (single window) AND borderless multi-mini-windows
 let activePipTarget = null; // { tabId, frameId } | null
-const miniWindows = new Map(); // tabId -> { tabId, windowId, originWindowId, frameId, openedAt }
+const miniWindows = new Map(); // tabId -> { tabId, windowId, originWindowId, frameId, miniTag, openedAt }
 const tabBestFrame = new Map(); // tabId -> { frameId, playing, inPiP, updatedAt }
 
 function persistSessionState() {
@@ -68,6 +77,7 @@ function persistSessionState() {
     .set({
       activePipTarget: activePipTarget || null,
       miniWindows: mw,
+      miniSeq,
       tabBestFrames: bf,
     })
     .catch(() => {});
@@ -112,11 +122,15 @@ function hydrateSessionState() {
       return;
     }
     chrome.storage.session.get(
-      ['activePipTarget', 'miniWindows', 'tabBestFrames'],
+      ['activePipTarget', 'miniWindows', 'miniSeq', 'tabBestFrames'],
       async (data) => {
         if (chrome.runtime.lastError || !data) {
           resolve();
           return;
+        }
+
+        if (typeof data.miniSeq === 'number' && data.miniSeq > miniSeq) {
+          miniSeq = data.miniSeq;
         }
 
         if (data.activePipTarget && data.activePipTarget.tabId) {
@@ -139,6 +153,10 @@ function hydrateSessionState() {
             try {
               const tab = await chrome.tabs.get(tabId);
               if (tab && tab.windowId === v.windowId) {
+                if (!v.miniTag) {
+                  miniSeq += 1;
+                  v.miniTag = `[MiniScreen #${miniSeq}]`;
+                }
                 miniWindows.set(tabId, v);
               }
             } catch (_) {}
@@ -150,13 +168,18 @@ function hydrateSessionState() {
           const popups = await chrome.windows.getAll({ populate: true, windowTypes: ['popup'] });
           for (const win of popups) {
             for (const t of win.tabs || []) {
-              if (t.id && typeof t.title === 'string' && t.title.startsWith('[MiniScreen]')) {
+              const match = typeof t.title === 'string' ? t.title.match(MINI_TAG_RE) : null;
+              if (t.id && match) {
+                const parsedNum = match[1] ? Number(match[1]) : 0;
+                if (parsedNum > miniSeq) miniSeq = parsedNum;
                 if (!miniWindows.has(t.id)) {
+                  const tag = parsedNum > 0 ? `[MiniScreen #${parsedNum}]` : `[MiniScreen #${++miniSeq}]`;
                   miniWindows.set(t.id, {
                     tabId: t.id,
                     windowId: win.id,
                     originWindowId: null,
                     frameId: 0,
+                    miniTag: tag,
                     openedAt: Date.now(),
                   });
                 }
@@ -359,7 +382,7 @@ async function computeNextWindowBounds(screenHint) {
     },
     {
       left: availLeft + availWidth - MINI_WIN_WIDTH - pad - cascade,
-      top: availTop + pad + 32 + cascade,
+      top: availTop + 8 + cascade,
     },
     {
       left: availLeft + pad + cascade,
@@ -367,7 +390,7 @@ async function computeNextWindowBounds(screenHint) {
     },
     {
       left: availLeft + pad + cascade,
-      top: availTop + pad + 32 + cascade,
+      top: availTop + 8 + cascade,
     },
   ];
 
@@ -509,23 +532,27 @@ async function openMiniWindowForTab(tabId, frameId = 0, screenHint = null, focus
     return { ok: false, message: lastErr || 'Не удалось создать мини-окно' };
   }
 
+  miniSeq += 1;
+  const miniTag = `[MiniScreen #${miniSeq}]`;
+
   const entry = {
     tabId: actualTabId,
     windowId: popupWin.id,
     originWindowId,
     frameId: typeof frameId === 'number' ? frameId : 0,
+    miniTag,
     openedAt: Date.now(),
   };
   miniWindows.set(actualTabId, entry);
   updateBadge();
   persistSessionState();
 
-  await sendCinemaMode(actualTabId, true, entry.frameId);
+  await sendCinemaMode(actualTabId, true, entry.frameId, entry.miniTag);
 
-  setTimeout(() => notifyHelperState({ active: true }), 100);
-  setTimeout(() => notifyHelperState({ active: true }), 380);
+  setTimeout(() => notifyHelperState({ active: true }), 80);
+  setTimeout(() => notifyHelperState({ active: true }), 320);
 
-  return { ok: true, action: 'opened', windowId: popupWin.id, tabId: actualTabId };
+  return { ok: true, action: 'opened', windowId: popupWin.id, tabId: actualTabId, miniTag };
 }
 
 async function returnMiniWindowToTab(tabId, focusReturned = true) {
@@ -548,18 +575,21 @@ async function returnMiniWindowToTab(tabId, focusReturned = true) {
       const t = await chrome.tabs.get(tabId);
       const w = t ? await chrome.windows.get(t.windowId) : null;
       if (t && w && w.type === 'popup') {
-        entry = { tabId, windowId: w.id, originWindowId: null, frameId: 0 };
+        const match = typeof t.title === 'string' ? t.title.match(MINI_TAG_RE) : null;
+        const tag = match ? match[0].trim() : '[MiniScreen]';
+        entry = { tabId, windowId: w.id, originWindowId: null, frameId: 0, miniTag: tag };
       }
     } catch (_) {}
   }
 
   if (!entry) {
-    await sendCinemaMode(tabId, false, 0);
+    await sendCinemaMode(tabId, false, 0, '');
     return { ok: true, action: 'returned' };
   }
 
   notifyHelperState({ switching: true });
-  await sendCinemaMode(tabId, false, entry.frameId);
+  await helperRequest('/unclip', 'POST', { tag: entry.miniTag || '[MiniScreen]' }).catch(() => {});
+  await sendCinemaMode(tabId, false, entry.frameId, entry.miniTag);
 
   miniWindows.delete(tabId);
   updateBadge();
@@ -589,6 +619,28 @@ async function returnMiniWindowToTab(tabId, focusReturned = true) {
   return { ok: true, action: 'returned' };
 }
 
+async function closeSingleMiniWindow(tabId) {
+  await hydrateSessionState();
+  const entry = miniWindows.get(tabId);
+  const tag = (entry && entry.miniTag) || '[MiniScreen]';
+
+  await helperRequest('/unclip', 'POST', { tag }).catch(() => {});
+  miniWindows.delete(tabId);
+  updateBadge();
+  persistSessionState();
+
+  try {
+    await chrome.tabs.remove(tabId);
+  } catch (_) {
+    if (entry && entry.windowId) {
+      await chrome.windows.remove(entry.windowId).catch(() => {});
+    }
+  }
+
+  notifyHelperState({ active: miniWindows.size > 0 || Boolean(activePipTarget) });
+  return { ok: true, action: 'closed' };
+}
+
 async function closeAllWindowsAndPiP() {
   await hydrateSessionState();
   notifyHelperState({ active: false });
@@ -611,10 +663,11 @@ async function toggleMiniWindowForTab(tabId, frameId = 0, screenHint = null, foc
   return openMiniWindowForTab(tabId, frameId, screenHint, focusNewWindow);
 }
 
-async function sendCinemaMode(tabId, enabled, videoFrameId = 0) {
+async function sendCinemaMode(tabId, enabled, videoFrameId = 0, miniTag = '[MiniScreen]') {
   const msg = {
     type: enabled ? 'ENTER_MINI_WINDOW_MODE' : 'EXIT_MINI_WINDOW_MODE',
     videoFrameId,
+    miniTag,
   };
   try {
     await chrome.tabs.sendMessage(tabId, msg, { frameId: 0 });
@@ -670,12 +723,12 @@ chrome.runtime.onInstalled.addListener(() => {
     const stored = existing || {};
     const cleaned = {
       windowMode:
-        stored.settingsVersion >= 5 && stored.windowMode === 'multi' ? 'multi' : 'pip',
+        stored.settingsVersion >= 6 && stored.windowMode === 'pip' ? 'pip' : 'multi',
       showHoverButton:
         typeof stored.showHoverButton === 'boolean' ? stored.showHoverButton : true,
       buttonPosition: stored.buttonPosition || 'top-center',
       disabledSites: Array.isArray(stored.disabledSites) ? stored.disabledSites : [],
-      settingsVersion: 5,
+      settingsVersion: 6,
     };
     cachedWindowMode = cleaned.windowMode;
     chrome.storage.local.remove(['autoPip', 'autoExitOnReturn'], () => {
@@ -796,7 +849,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
   }
   if (changeInfo.status === 'complete' && miniWindows.has(tabId)) {
     const entry = miniWindows.get(tabId);
-    sendCinemaMode(tabId, true, entry.frameId);
+    sendCinemaMode(tabId, true, entry.frameId, entry.miniTag || '[MiniScreen]');
   }
 });
 
@@ -919,7 +972,7 @@ async function inspectTabMedia(tab) {
       tabHost = new URL(tab.url).hostname.replace(/^www\./i, '').toLowerCase();
     } catch (_) {}
 
-    const cleanTitle = (tab.title || tabHost || 'Видео').replace(/^\[MiniScreen\]\s*/i, '');
+    const cleanTitle = stripMiniTag(tab.title || tabHost || 'Видео');
     const inMiniWindow = miniWindows.has(tab.id);
     const inPiP = Boolean(bestFrame.media.inPiP);
 
@@ -991,9 +1044,46 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         sendResponse({
           inMiniWindow: Boolean(entry),
           videoFrameId: entry ? entry.frameId : 0,
+          miniTag: entry ? entry.miniTag : '',
         });
       })
-      .catch(() => sendResponse({ inMiniWindow: false, videoFrameId: 0 }));
+      .catch(() => sendResponse({ inMiniWindow: false, videoFrameId: 0, miniTag: '' }));
+    return true;
+  }
+
+  if (message.type === 'REPORT_WINDOW_METRICS') {
+    const tabId = sender.tab && sender.tab.id;
+    const entry = tabId ? miniWindows.get(tabId) : null;
+    const tag = message.tag || (entry && entry.miniTag) || '[MiniScreen]';
+    helperRequest('/window-metrics', 'POST', {
+      tag,
+      innerW: Math.round(Number(message.innerW) || 0),
+      innerH: Math.round(Number(message.innerH) || 0),
+    }).then((res) => sendResponse(res));
+    return true;
+  }
+
+  if (message.type === 'DRAG_MINI_WINDOW') {
+    const tabId = sender.tab && sender.tab.id;
+    const entry = tabId ? miniWindows.get(tabId) : null;
+    const tag = message.tag || (entry && entry.miniTag) || '[MiniScreen]';
+    helperRequest('/drag-start', 'POST', { tag }).then((res) => sendResponse(res));
+    return true;
+  }
+
+  if (message.type === 'RESIZE_MINI_WINDOW') {
+    const tabId = sender.tab && sender.tab.id;
+    const entry = tabId ? miniWindows.get(tabId) : null;
+    const tag = message.tag || (entry && entry.miniTag) || '[MiniScreen]';
+    helperRequest('/resize-start', 'POST', { tag }).then((res) => sendResponse(res));
+    return true;
+  }
+
+  if (message.type === 'CLOSE_MINI_WINDOW') {
+    const tabId = message.tabId || (sender.tab && sender.tab.id);
+    closeSingleMiniWindow(tabId)
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, message: (err && err.message) || String(err) }));
     return true;
   }
 
@@ -1143,7 +1233,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         activeTab: activeTab
           ? {
               tabId: activeTab.id,
-              title: (activeTab.title || '').replace(/^\[MiniScreen\]\s*/i, ''),
+              title: stripMiniTag(activeTab.title || ''),
               url: activeTab.url || '',
               host: activeHost,
               injectable: isInjectableUrl(activeTab.url),

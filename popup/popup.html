@@ -32,7 +32,7 @@
     <div id="reload-ext-banner" class="other-pip-banner hidden">
       <div class="other-pip-info">
         <span class="other-pip-label">Доступно обновление</span>
-        <span class="other-pip-title">Перезагрузи расширение для v2.1.0</span>
+        <span class="other-pip-title">Перезагрузи расширение для v3.0.0</span>
       </div>
       <button id="reload-ext-btn" class="mini-btn accent" type="button">Обновить</button>
     </div>
@@ -149,7 +149,7 @@
 
       <div id="helper-offline" class="helper-offline hidden">
         <p class="helper-note">
-          Запусти <code>windows-helper\Запустить_Поверх_Игр.bat</code>, чтобы все открытые мини-окна держались поверх вкладок, программ и игр.
+          Запусти <code>windows-helper\Запустить_Поверх_Игр.bat</code> — он убирает рамку Chrome у всех мини-окон (делает их безрамочными) и держит их поверх программ и игр.
         </p>
         <button id="helper-retry-btn" class="mini-btn accent full-w" type="button">Проверить подключение</button>
       </div>
@@ -210,10 +210,10 @@
       <div class="mode-block">
         <span class="toggle-title">Режим открытия</span>
         <div class="seg-control mode-seg">
-          <button class="seg-btn mode-btn active" data-mode="pip" type="button">Мини-окно (PiP)</button>
-          <button class="seg-btn mode-btn" data-mode="multi" type="button">Несколько окон</button>
+          <button class="seg-btn mode-btn active" data-mode="multi" type="button">Несколько мини-окон</button>
+          <button class="seg-btn mode-btn" data-mode="pip" type="button">1 окно (PiP)</button>
         </div>
-        <span id="mode-hint" class="toggle-sub">Сразу открывает чистое мини-окно поверх экрана (без рамки браузера)</span>
+        <span id="mode-hint" class="toggle-sub">Открывает 2, 3 и больше чистых мини-окон без рамки браузера одновременно</span>
       </div>
 
       <label class="toggle-row">
@@ -251,9 +251,9 @@
         </svg>
       </summary>
       <ul class="tips-list">
-        <li><strong>Несколько стримов сразу:</strong> нажимай <b>«+ Мини-окно»</b> на любых вкладках Twitch, Kick или YouTube — каждое видео откроется в своём независимом плавающем окне.</li>
-        <li><strong>Вернуть обратно:</strong> нажми <b>«Вернуть во вкладку»</b> при наведении на мини-окно или кнопку «Вернуть» в этом меню — вкладка вернётся без перезагрузки.</li>
-        <li><strong>Поверх игр:</strong> <code>Ctrl+Alt+O</code> — усиленный DWM-оверлей для Hunt / DX12, <code>Ctrl+Alt+L</code> — сквозной клик, <code>Ctrl+Alt+T</code> — поднять все окна поверх.</li>
+        <li><strong>Несколько мини-окон сразу:</strong> нажимай <b>«+ Мини-окно»</b> на любых вкладках Twitch, Kick или YouTube — каждое видео откроется в чистом мини-окне без рамки браузера.</li>
+        <li><strong>Управление мини-окном:</strong> наведи мышь на верх мини-окна — появится панель <b>«⠿ Перетащить»</b>, кнопка <b>↩</b> (вернуть во вкладку без перезагрузки) и <b>×</b> (закрыть). Потяни за правый нижний угол, чтобы изменить размер.</li>
+        <li><strong>Поверх игр:</strong> <code>Ctrl+Alt+O</code> — усиленный DWM-оверлей для Hunt / DX12, <code>Ctrl+Alt+L</code> — сквозной клик, <code>Ctrl+Alt+T</code> — поднять все мини-окна поверх.</li>
       </ul>
     </details>
   </div>

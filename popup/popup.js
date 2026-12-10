@@ -1,9 +1,9 @@
 'use strict';
 
-const EXPECTED_WORKER_VERSION = '2.1.0';
+const EXPECTED_WORKER_VERSION = '3.0.0';
 
 const DEFAULT_SETTINGS = {
-  windowMode: 'pip', // 'pip' (чистое мини-окно без рамки) | 'multi' (несколько отдельных окон)
+  windowMode: 'multi', // 'multi' (несколько безрамочных мини-окон) | 'pip' (1 окно Chrome PiP)
   showHoverButton: true,
   buttonPosition: 'top-center',
   disabledSites: [],
@@ -13,6 +13,7 @@ let settings = { ...DEFAULT_SETTINGS };
 let popupState = null;
 let heroTarget = null;
 let feedbackTimer = null;
+let lastHelperOnline = false;
 
 const els = {
   statusBadge: document.getElementById('status-badge'),
@@ -157,7 +158,7 @@ function renderHero(entry) {
   els.platformTag.className = `platform-tag ${plat.cls}`.trim();
   els.liveTag.classList.toggle('hidden', !m.isLive);
   els.pipTag.classList.toggle('hidden', !isActive);
-  els.pipTag.textContent = entry.inMiniWindow ? 'ОТДЕЛЬНОЕ ОКНО' : 'В МИНИ-ОКНЕ';
+  els.pipTag.textContent = 'В МИНИ-ОКНЕ';
 
   els.videoTitle.textContent = entry.title || plat.name;
   els.videoTitle.title = entry.title || '';
@@ -167,8 +168,6 @@ function renderHero(entry) {
     els.primaryPipLabel.textContent = 'Вернуть во вкладку';
   } else if (entry.inPiP) {
     els.primaryPipLabel.textContent = 'Закрыть мини-окно';
-  } else if (settings.windowMode === 'multi') {
-    els.primaryPipLabel.textContent = 'Открыть в отдельном окне';
   } else {
     els.primaryPipLabel.textContent = 'Открыть в мини-окне';
   }
@@ -204,9 +203,9 @@ function renderOtherTabs(state) {
 
   els.tabsSection.classList.remove('hidden');
   els.tabsSectionTitle.textContent =
-    settings.windowMode === 'multi'
-      ? 'Вкладки с видео (можно открыть несколько)'
-      : 'Другие вкладки с видео';
+    settings.windowMode === 'pip'
+      ? 'Другие вкладки с видео'
+      : 'Вкладки с видео (можно несколько)';
   els.tabsCount.textContent = String(others.length);
   els.tabsList.innerHTML = '';
 
@@ -233,11 +232,7 @@ function renderOtherTabs(state) {
     const host = document.createElement('div');
     host.className = 'tab-host';
     const plat = getPlatformMeta(item.host);
-    const stateLabel = item.inMiniWindow
-      ? ' • ОТДЕЛЬНОЕ ОКНО'
-      : item.inPiP
-      ? ' • В МИНИ-ОКНЕ'
-      : '';
+    const stateLabel = item.inMiniWindow || item.inPiP ? ' • В МИНИ-ОКНЕ' : '';
     host.textContent = `${plat.name}${stateLabel}${item.media.isLive ? ' • LIVE' : ''}${item.media.playing ? ' • играет' : ' • пауза'}`;
 
     info.appendChild(name);
@@ -266,9 +261,9 @@ function renderOtherTabs(state) {
       ? 'Вернуть'
       : item.inPiP
       ? 'Закрыть'
-      : settings.windowMode === 'multi'
-      ? '+ Окно'
-      : 'Мини-окно';
+      : settings.windowMode === 'pip'
+      ? 'Мини-окно'
+      : '+ Мини-окно';
     toggleBtn.addEventListener('click', () => {
       triggerActionOnTarget(item, true);
     });
@@ -318,14 +313,14 @@ function renderHeaderStatus(state) {
 }
 
 function renderSettingsUI() {
-  const mode = settings.windowMode === 'multi' ? 'multi' : 'pip';
+  const mode = settings.windowMode === 'pip' ? 'pip' : 'multi';
   for (const btn of els.modeBtns) {
     btn.classList.toggle('active', btn.dataset.mode === mode);
   }
   els.modeHint.textContent =
-    mode === 'multi'
-      ? 'Открывает 2, 3 и больше стримов одновременно в отдельных компактных окнах'
-      : 'Сразу открывает чистое мини-окно поверх экрана (без рамки браузера)';
+    mode === 'pip'
+      ? 'Стандартный режим Chrome — только 1 мини-окно, работает без помощника'
+      : 'Открывает 2, 3 и больше чистых мини-окон без рамки браузера одновременно';
 
   els.optHoverBtn.checked = Boolean(settings.showHoverButton);
   els.posRow.classList.toggle('hidden', !settings.showHoverButton);
@@ -387,8 +382,8 @@ function triggerActionOnTarget(entry, fromList = false) {
     return;
   }
 
-  // 2) Opening in Multi-Window mode ('multi')
-  if (settings.windowMode === 'multi') {
+  // 2) Opening in Borderless Multi-Mini-Window mode ('multi', default!)
+  if (settings.windowMode !== 'pip') {
     chrome.runtime.sendMessage(
       {
         type: 'TOGGLE_MINI_WINDOW',
@@ -405,10 +400,14 @@ function triggerActionOnTarget(entry, fromList = false) {
             showFeedback('Нажми «Обновить» сверху, чтобы применить новую версию!', true);
             return;
           }
-          showFeedback((res && res.message) || runtimeErr || 'Не удалось открыть окно', true);
+          showFeedback((res && res.message) || runtimeErr || 'Не удалось открыть мини-окно', true);
           return;
         }
-        showFeedback('Окно открыто!');
+        showFeedback(
+          lastHelperOnline
+            ? 'Мини-окно открыто!'
+            : 'Мини-окно открыто! Запусти Запустить_Поверх_Игр.bat, чтобы убрать рамку Chrome.'
+        );
         refreshPopupState();
         setTimeout(refreshHelperStatus, 260);
       }
@@ -529,6 +528,7 @@ function refreshPopupState() {
 
 function renderHelperUI(status) {
   if (!status || !status.online) {
+    lastHelperOnline = false;
     els.helperPill.textContent = 'Не запущен';
     els.helperPill.className = 'helper-pill offline';
     els.helperOffline.classList.remove('hidden');
@@ -536,6 +536,7 @@ function renderHelperUI(status) {
     return;
   }
 
+  lastHelperOnline = true;
   const count = Number(status.windowCount || (status.pipDetected ? 1 : 0));
   els.helperPill.textContent = count > 0 ? `Активен • окон: ${count}` : 'Активен';
   els.helperPill.className = 'helper-pill online';

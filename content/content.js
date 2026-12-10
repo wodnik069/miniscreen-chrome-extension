@@ -5,24 +5,26 @@
   window.__miniScreenContentLoaded = true;
 
   const DEFAULT_SETTINGS = {
-    windowMode: 'pip', // 'pip' (чистое мини-окно) | 'multi' (несколько отдельных окон)
+    windowMode: 'multi', // 'multi' (несколько безрамочных мини-окон) | 'pip' (1 окно Chrome PiP)
     showHoverButton: true,
     buttonPosition: 'top-center', // 'top-center' | 'top-right' | 'bottom-right'
     disabledSites: [],
   };
 
-  const TITLE_PREFIX = '[MiniScreen] ';
+  const MINI_TAG_RE = /^\[MiniScreen(?:\s+#\d+)?\]\s*/i;
   const CINEMA_STYLE_ID = 'miniscreen-cinema-style';
 
   let settings = { ...DEFAULT_SETTINGS };
   let siteDisabled = false;
   let dismissedForSession = false;
 
-  // Multi-window Cinema Fill state
+  // Multi-window Cinema Fill & borderless mini-window state
   let inMiniWindow = false;
   let miniVideoFrameId = 0;
+  let currentMiniTag = '[MiniScreen]';
   let activePlayerEl = null;
   let titleObserver = null;
+  let metricsDebounceTimer = null;
 
   // Native PiP state
   const trackedVideos = new WeakSet();
@@ -32,17 +34,22 @@
   let activePipVideo = null;
   let lastManualPipRequestAt = 0;
 
-  // Floating hover button & gesture prompt state
+  // Floating hover button, mini-window HUD & gesture prompt state
   let overlayHost = null;
   let overlayShadow = null;
   let hoverPill = null;
   let hoverLabel = null;
   let hoverIconEnter = null;
   let hoverIconExit = null;
+  let miniTopZone = null;
+  let miniBar = null;
+  let resizeGrip = null;
   let gestureOverlay = null;
   let hoveredVideo = null;
   let isPointerOverPill = false;
+  let isPointerOverHud = false;
   let hidePillTimer = null;
+  let hideHudTimer = null;
   let gestureDismissTimer = null;
   let lastPointerMoveAt = 0;
   let lastPointer = { x: -1, y: -1 };
@@ -317,7 +324,7 @@
       width: Math.round(rect.width),
       height: Math.round(rect.height),
       area: Math.round(rect.width * rect.height),
-      title: (document.title || hostname).replace(/^\[MiniScreen\]\s*/i, ''),
+      title: (document.title || hostname).replace(MINI_TAG_RE, ''),
       host: hostname,
       isTopFrame: window === window.top,
     };
@@ -535,8 +542,10 @@
 
   function applyMiniTitle() {
     if (!inMiniWindow || window !== window.top) return;
-    if (!document.title.startsWith(TITLE_PREFIX)) {
-      document.title = TITLE_PREFIX + (document.title || hostname || 'Видео');
+    const prefix = `${currentMiniTag || '[MiniScreen]'} `;
+    if (!document.title.startsWith(prefix)) {
+      const clean = (document.title || hostname || 'Видео').replace(MINI_TAG_RE, '');
+      document.title = prefix + clean;
     }
   }
 
@@ -546,8 +555,8 @@
       titleObserver.disconnect();
       titleObserver = null;
     }
-    if (document.title.startsWith(TITLE_PREFIX)) {
-      document.title = document.title.slice(TITLE_PREFIX.length);
+    if (MINI_TAG_RE.test(document.title)) {
+      document.title = document.title.replace(MINI_TAG_RE, '');
     }
   }
 
@@ -562,6 +571,31 @@
       });
       titleObserver.observe(titleEl, { childList: true, characterData: true, subtree: true });
     }
+  }
+
+  function reportMiniWindowMetrics() {
+    if (!inMiniWindow || window !== window.top) return;
+    const dpr = window.devicePixelRatio || 1;
+    const innerW = Math.round(window.innerWidth * dpr);
+    const innerH = Math.round(window.innerHeight * dpr);
+    if (innerW < 100 || innerH < 60) return;
+    try {
+      chrome.runtime
+        .sendMessage({
+          type: 'REPORT_WINDOW_METRICS',
+          tag: currentMiniTag,
+          innerW,
+          innerH,
+        })
+        .catch(() => {});
+    } catch (_) {}
+  }
+
+  function scheduleReportMetrics() {
+    clearTimeout(metricsDebounceTimer);
+    metricsDebounceTimer = setTimeout(() => {
+      reportMiniWindowMetrics();
+    }, 55);
   }
 
   function tagPlayerForCinema() {
@@ -582,42 +616,54 @@
     return true;
   }
 
-  function enterMiniWindowMode(videoFrameId = 0) {
+  function enterMiniWindowMode(videoFrameId = 0, miniTag = '[MiniScreen]') {
     if (window !== window.top) return;
     inMiniWindow = true;
     miniVideoFrameId = typeof videoFrameId === 'number' ? videoFrameId : 0;
+    currentMiniTag = miniTag || '[MiniScreen]';
 
     ensureCinemaStyle();
     tagPlayerForCinema();
     document.documentElement.classList.add('miniscreen-mini');
     watchMiniTitle();
     ensureOverlayUI();
-    positionHoverButton(null);
-    scheduleHidePill();
+    hideHoverButton(true);
+    setMiniHudEnabled(true);
+    showMiniHud();
 
+    reportMiniWindowMetrics();
     const triggerResize = () => {
       try {
         window.dispatchEvent(new Event('resize'));
       } catch (_) {}
     };
     triggerResize();
-    setTimeout(triggerResize, 160);
+    setTimeout(() => {
+      triggerResize();
+      reportMiniWindowMetrics();
+    }, 120);
+    setTimeout(() => {
+      reportMiniWindowMetrics();
+    }, 340);
     setTimeout(() => {
       if (inMiniWindow && (!activePlayerEl || !activePlayerEl.isConnected)) {
         tagPlayerForCinema();
         triggerResize();
       }
-    }, 450);
+      reportMiniWindowMetrics();
+    }, 680);
   }
 
   function exitMiniWindowMode() {
     if (window !== window.top) return;
     inMiniWindow = false;
+    clearTimeout(metricsDebounceTimer);
     document.documentElement.classList.remove('miniscreen-mini');
     clearCinemaTags();
     const style = document.getElementById(CINEMA_STYLE_ID);
     if (style) style.remove();
     removeMiniTitle();
+    setMiniHudEnabled(false);
     hideHoverButton(true);
     updateHoverButtonLabel();
 
@@ -743,6 +789,115 @@
         z-index: 2147483647;
       }
       .ms-gesture:hover { border-color: #38bdf8; }
+
+      /* Borderless Multi-Mini-Window HUD (only active inside mini-windows) */
+      .ms-top-zone {
+        position: fixed;
+        top: 0;
+        left: 0;
+        right: 0;
+        height: 22px;
+        background: transparent;
+        pointer-events: auto;
+        display: none;
+      }
+      .ms-top-zone.enabled { display: block; }
+
+      .ms-minibar {
+        position: fixed;
+        top: 7px;
+        left: 50%;
+        display: none;
+        align-items: center;
+        gap: 3px;
+        height: 28px;
+        padding: 0 5px 0 9px;
+        border-radius: 999px;
+        border: 1px solid rgba(255, 255, 255, 0.2);
+        background: rgba(14, 16, 28, 0.84);
+        backdrop-filter: blur(14px);
+        -webkit-backdrop-filter: blur(14px);
+        color: #f8fafc;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        font-size: 11.5px;
+        font-weight: 600;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(139, 92, 246, 0.26);
+        pointer-events: auto;
+        user-select: none;
+        opacity: 0;
+        transform: translateX(-50%) translateY(-6px) scale(0.96);
+        transition: opacity 150ms ease, transform 150ms ease;
+        visibility: hidden;
+      }
+      .ms-minibar.enabled { display: inline-flex; }
+      .ms-minibar.visible {
+        opacity: 1;
+        transform: translateX(-50%) translateY(0) scale(1);
+        visibility: visible;
+      }
+      .ms-drag-handle {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        height: 22px;
+        padding: 0 6px 0 2px;
+        color: rgba(248, 250, 252, 0.92);
+        cursor: grab;
+        white-space: nowrap;
+      }
+      .ms-drag-handle:active { cursor: grabbing; }
+      .ms-bar-sep {
+        width: 1px;
+        height: 14px;
+        background: rgba(255, 255, 255, 0.16);
+        margin: 0 2px;
+      }
+      .ms-bar-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 22px;
+        height: 22px;
+        border-radius: 50%;
+        border: none;
+        background: transparent;
+        color: rgba(248, 250, 252, 0.82);
+        cursor: pointer;
+        padding: 0;
+        transition: background 120ms ease, color 120ms ease;
+      }
+      .ms-bar-btn:hover {
+        background: rgba(139, 92, 246, 0.35);
+        color: #ffffff;
+      }
+      .ms-bar-btn.ms-close-btn:hover {
+        background: rgba(244, 63, 94, 0.72);
+        color: #ffffff;
+      }
+
+      .ms-resize-grip {
+        position: fixed;
+        right: 0;
+        bottom: 0;
+        width: 16px;
+        height: 16px;
+        border-radius: 6px 0 0 0;
+        display: none;
+        align-items: flex-end;
+        justify-content: flex-end;
+        padding: 2px;
+        cursor: nwse-resize;
+        pointer-events: auto;
+        user-select: none;
+        opacity: 0;
+        transition: opacity 150ms ease, background 150ms ease;
+      }
+      .ms-resize-grip.enabled { display: flex; }
+      .ms-resize-grip.visible { opacity: 0.72; }
+      .ms-resize-grip:hover {
+        opacity: 1 !important;
+        background: rgba(139, 92, 246, 0.38);
+      }
     `;
 
     hoverPill = document.createElement('div');
@@ -792,9 +947,124 @@
     hoverPill.appendChild(hoverLabel);
     hoverPill.appendChild(dismissBtn);
 
+    // Borderless mini-window HUD elements (active only inside [MiniScreen #N] windows)
+    miniTopZone = document.createElement('div');
+    miniTopZone.className = 'ms-top-zone';
+
+    miniBar = document.createElement('div');
+    miniBar.className = 'ms-minibar';
+
+    const dragHandle = document.createElement('div');
+    dragHandle.className = 'ms-drag-handle';
+    dragHandle.setAttribute('title', 'Зажми, чтобы перетащить мини-окно');
+    dragHandle.innerHTML = `
+      <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor" opacity="0.75">
+        <circle cx="5" cy="4" r="1.4"></circle><circle cx="11" cy="4" r="1.4"></circle>
+        <circle cx="5" cy="8" r="1.4"></circle><circle cx="11" cy="8" r="1.4"></circle>
+        <circle cx="5" cy="12" r="1.4"></circle><circle cx="11" cy="12" r="1.4"></circle>
+      </svg>
+      <span>Перетащить</span>
+    `;
+
+    const sep = document.createElement('span');
+    sep.className = 'ms-bar-sep';
+
+    const returnBtn = document.createElement('button');
+    returnBtn.type = 'button';
+    returnBtn.className = 'ms-bar-btn ms-return-btn';
+    returnBtn.setAttribute('title', 'Вернуть во вкладку без перезагрузки');
+    returnBtn.innerHTML = `
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+        <polyline points="9 14 4 9 9 4"></polyline>
+        <path d="M20 20v-7a4 4 0 0 0-4-4H4"></path>
+      </svg>
+    `;
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'ms-bar-btn ms-close-btn';
+    closeBtn.setAttribute('title', 'Закрыть мини-окно');
+    closeBtn.innerHTML = `
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+        <line x1="18" y1="6" x2="6" y2="18"></line>
+        <line x1="6" y1="6" x2="18" y2="18"></line>
+      </svg>
+    `;
+
+    miniBar.appendChild(dragHandle);
+    miniBar.appendChild(sep);
+    miniBar.appendChild(returnBtn);
+    miniBar.appendChild(closeBtn);
+
+    resizeGrip = document.createElement('div');
+    resizeGrip.className = 'ms-resize-grip';
+    resizeGrip.setAttribute('title', 'Потяни, чтобы изменить размер мини-окна');
+    resizeGrip.innerHTML = `
+      <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="rgba(255,255,255,0.88)" stroke-width="1.6" stroke-linecap="round">
+        <line x1="4" y1="11" x2="11" y2="4"></line>
+        <line x1="8" y1="11" x2="11" y2="8"></line>
+      </svg>
+    `;
+
     overlayShadow.appendChild(style);
     overlayShadow.appendChild(hoverPill);
+    overlayShadow.appendChild(miniTopZone);
+    overlayShadow.appendChild(miniBar);
+    overlayShadow.appendChild(resizeGrip);
     (document.documentElement || document.body).appendChild(overlayHost);
+
+    // Wire borderless mini-window HUD events
+    miniTopZone.addEventListener('mouseenter', () => showMiniHud());
+    miniTopZone.addEventListener('mousemove', () => showMiniHud());
+
+    miniBar.addEventListener('mouseenter', () => {
+      isPointerOverHud = true;
+      clearTimeout(hideHudTimer);
+      showMiniHud();
+    });
+    miniBar.addEventListener('mouseleave', () => {
+      isPointerOverHud = false;
+      scheduleHideHud();
+    });
+
+    dragHandle.addEventListener('mousedown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      chrome.runtime.sendMessage({ type: 'DRAG_MINI_WINDOW', tag: currentMiniTag }).catch(() => {});
+    });
+
+    returnBtn.addEventListener('mousedown', (e) => e.stopPropagation());
+    returnBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      chrome.runtime.sendMessage({ type: 'RETURN_MINI_WINDOW' }).catch(() => {});
+    });
+
+    closeBtn.addEventListener('mousedown', (e) => e.stopPropagation());
+    closeBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      chrome.runtime.sendMessage({ type: 'CLOSE_MINI_WINDOW' }).catch(() => {});
+    });
+
+    resizeGrip.addEventListener('mouseenter', () => {
+      isPointerOverHud = true;
+      clearTimeout(hideHudTimer);
+      showMiniHud();
+    });
+    resizeGrip.addEventListener('mouseleave', () => {
+      isPointerOverHud = false;
+      scheduleHideHud();
+    });
+    resizeGrip.addEventListener('mousedown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      chrome.runtime
+        .sendMessage({ type: 'RESIZE_MINI_WINDOW', tag: currentMiniTag })
+        .catch(() => {});
+    });
 
     hoverPill.addEventListener('mouseenter', () => {
       isPointerOverPill = true;
@@ -830,14 +1100,48 @@
         toggleNativePiP(document.pictureInPictureElement);
         return;
       }
-      if (settings.windowMode === 'multi') {
-        requestToggleMultiWindow();
-      } else {
-        // Default 'pip' mode: opens pure borderless floating mini-window immediately!
+      if (settings.windowMode === 'pip') {
         const target = hoveredVideo && hoveredVideo.isConnected ? hoveredVideo : findBestVideo();
         toggleNativePiP(target);
+      } else {
+        // Default 'multi' mode: opens true borderless floating mini-window (can open 2, 3, 4+!)
+        requestToggleMultiWindow();
       }
     });
+  }
+
+  function setMiniHudEnabled(enabled) {
+    if (!miniTopZone || !miniBar || !resizeGrip) return;
+    miniTopZone.classList.toggle('enabled', enabled);
+    miniBar.classList.toggle('enabled', enabled);
+    resizeGrip.classList.toggle('enabled', enabled);
+    if (!enabled) {
+      clearTimeout(hideHudTimer);
+      isPointerOverHud = false;
+      miniBar.classList.remove('visible');
+      resizeGrip.classList.remove('visible');
+    }
+  }
+
+  function showMiniHud() {
+    if (!inMiniWindow || !miniBar || !resizeGrip) return;
+    if (document.fullscreenElement) return;
+    miniBar.classList.add('visible');
+    resizeGrip.classList.add('visible');
+    scheduleHideHud();
+  }
+
+  function hideMiniHud() {
+    clearTimeout(hideHudTimer);
+    if (miniBar) miniBar.classList.remove('visible');
+    if (resizeGrip) resizeGrip.classList.remove('visible');
+  }
+
+  function scheduleHideHud() {
+    clearTimeout(hideHudTimer);
+    hideHudTimer = setTimeout(() => {
+      if (!isPointerOverHud) hideMiniHud();
+    }, 1800);
   }
 
   function updateHoverButtonLabel() {
@@ -846,19 +1150,14 @@
       Boolean(document.pictureInPictureElement) &&
       (!hoveredVideo || document.pictureInPictureElement === hoveredVideo);
 
-    if (inMiniWindow) {
-      hoverPill.classList.add('active-mini');
-      hoverLabel.textContent = 'Вернуть во вкладку';
-      hoverIconEnter.style.display = 'none';
-      hoverIconExit.style.display = 'block';
-    } else if (isInPip) {
+    if (isInPip) {
       hoverPill.classList.add('active-mini');
       hoverLabel.textContent = 'Вернуть';
       hoverIconEnter.style.display = 'none';
       hoverIconExit.style.display = 'block';
     } else {
       hoverPill.classList.remove('active-mini');
-      hoverLabel.textContent = settings.windowMode === 'multi' ? 'Окно' : 'Мини-окно';
+      hoverLabel.textContent = 'Мини-окно';
       hoverIconEnter.style.display = 'block';
       hoverIconExit.style.display = 'none';
     }
@@ -946,17 +1245,18 @@
   function handlePointerMove() {
     if (document.fullscreenElement) {
       hideHoverButton(true);
+      hideMiniHud();
       return;
     }
-    if (isPointerOverPill) return;
 
     if (inMiniWindow && window === window.top) {
       ensureOverlayUI();
-      positionHoverButton(null);
-      scheduleHidePill();
+      setMiniHudEnabled(true);
+      showMiniHud();
       return;
     }
 
+    if (isPointerOverPill) return;
     if (!settings.showHoverButton || siteDisabled || dismissedForSession) return;
 
     const vid = findVideoAtPoint(lastPointer.x, lastPointer.y);
@@ -987,16 +1287,20 @@
 
   document.addEventListener('mouseleave', () => {
     if (!isPointerOverPill) hideHoverButton(true);
+    if (!isPointerOverHud) hideMiniHud();
   });
 
   document.addEventListener('fullscreenchange', () => {
-    if (document.fullscreenElement) hideHoverButton(true);
+    if (document.fullscreenElement) {
+      hideHoverButton(true);
+      hideMiniHud();
+    }
   });
 
   window.addEventListener(
     'scroll',
     () => {
-      if ((inMiniWindow || hoveredVideo) && hoverPill && hoverPill.classList.contains('visible')) {
+      if (!inMiniWindow && hoveredVideo && hoverPill && hoverPill.classList.contains('visible')) {
         positionHoverButton(hoveredVideo);
       }
     },
@@ -1006,7 +1310,9 @@
   window.addEventListener(
     'resize',
     () => {
-      if ((inMiniWindow || hoveredVideo) && hoverPill && hoverPill.classList.contains('visible')) {
+      if (inMiniWindow && window === window.top) {
+        scheduleReportMetrics();
+      } else if (hoveredVideo && hoverPill && hoverPill.classList.contains('visible')) {
         positionHoverButton(hoveredVideo);
       }
     },
@@ -1116,7 +1422,7 @@
     if (!message || !message.type) return;
 
     if (message.type === 'ENTER_MINI_WINDOW_MODE') {
-      enterMiniWindowMode(message.videoFrameId || 0);
+      enterMiniWindowMode(message.videoFrameId || 0, message.miniTag || '[MiniScreen]');
       sendResponse({ ok: true });
       return;
     }
@@ -1216,7 +1522,7 @@
     try {
       chrome.runtime.sendMessage({ type: 'GET_TAB_MINI_STATE' }, (res) => {
         if (chrome.runtime.lastError || !res) return;
-        if (res.inMiniWindow) enterMiniWindowMode(res.videoFrameId || 0);
+        if (res.inMiniWindow) enterMiniWindowMode(res.videoFrameId || 0, res.miniTag || '[MiniScreen]');
       });
     } catch (_) {}
   }
