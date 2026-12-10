@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="ru">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>MiniScreen — Картинка в картинке</title>
+  <title>MiniScreen — Floating Mini-Windows</title>
   <link rel="stylesheet" href="popup.css" />
 </head>
 <body>
@@ -16,34 +16,40 @@
           <h1 class="brand-title">MiniScreen</h1>
           <div id="status-badge" class="status-badge">
             <span class="status-dot"></span>
-            <span id="status-text">Поиск видео...</span>
+            <span id="status-text" data-i18n="statusSearching">Searching for video...</span>
           </div>
         </div>
       </div>
-      <button id="shortcuts-btn" class="icon-btn" type="button" title="Настроить горячие клавиши (Alt+P / Alt+M)">
-        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <rect x="2" y="5" width="20" height="14" rx="2.5"></rect>
-          <path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 13h.01M18 13h.01M9 15h6"></path>
-        </svg>
-      </button>
+      <div class="header-actions">
+        <div class="lang-switch" role="group" aria-label="Language">
+          <button class="lang-btn" data-lang="en" type="button" title="English">EN</button>
+          <button class="lang-btn" data-lang="ru" type="button" title="Русский">RU</button>
+        </div>
+        <button id="shortcuts-btn" class="icon-btn" type="button" data-i18n-title="shortcutsTitle" title="Configure keyboard shortcuts (Alt+P / Alt+M)">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2" y="5" width="20" height="14" rx="2.5"></rect>
+            <path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 13h.01M18 13h.01M9 15h6"></path>
+          </svg>
+        </button>
+      </div>
     </header>
 
     <!-- Stale Service Worker Reload Banner -->
     <div id="reload-ext-banner" class="other-pip-banner hidden">
       <div class="other-pip-info">
-        <span class="other-pip-label">Доступно обновление</span>
-        <span class="other-pip-title">Перезагрузи расширение для v3.7.0</span>
+        <span class="other-pip-label" data-i18n="updateAvailable">Update available</span>
+        <span class="other-pip-title" data-i18n="reloadForVersion">Reload extension for v3.8.0</span>
       </div>
-      <button id="reload-ext-btn" class="mini-btn accent" type="button">Обновить</button>
+      <button id="reload-ext-btn" class="mini-btn accent" type="button" data-i18n="reloadBtn">Reload</button>
     </div>
 
     <!-- Active Multi-Window Summary Banner -->
     <div id="mini-summary-banner" class="other-pip-banner hidden">
       <div class="other-pip-info">
-        <span class="other-pip-label">Активные мини-окна</span>
-        <span id="mini-summary-text" class="other-pip-title">Открыто окон: 1</span>
+        <span class="other-pip-label" data-i18n="activeMiniWindows">Active mini-windows</span>
+        <span id="mini-summary-text" class="other-pip-title">Open windows: 1</span>
       </div>
-      <button id="return-all-btn" class="mini-btn danger-btn" type="button">Вернуть все</button>
+      <button id="return-all-btn" class="mini-btn danger-btn" type="button" data-i18n="returnAll">Return all</button>
     </div>
 
     <!-- Main Hero Video Card -->
@@ -55,30 +61,30 @@
             <rect x="12" y="10.5" width="8" height="6" rx="1.4" fill="currentColor" stroke="none"></rect>
           </svg>
         </div>
-        <p class="empty-title">На этой вкладке видео не найдено</p>
-        <p class="empty-sub">Открой стрим на Twitch, Kick, видео на YouTube или выбери вкладку ниже.</p>
+        <p class="empty-title" data-i18n="noVideoTitle">No video found on this tab</p>
+        <p class="empty-sub" data-i18n="noVideoSub">Open a stream on Twitch, Kick, a video on YouTube, or pick a tab below.</p>
       </div>
 
       <div id="hero-content" class="hero-content hidden">
         <div class="video-meta">
           <span id="platform-tag" class="platform-tag">YouTube</span>
           <span id="live-tag" class="live-tag hidden">LIVE</span>
-          <span id="pip-tag" class="pip-tag hidden">В МИНИ-ОКНЕ</span>
+          <span id="pip-tag" class="pip-tag hidden" data-i18n="inMiniWindowTag">IN MINI-WINDOW</span>
         </div>
-        <div id="video-title" class="video-title" title="">Загрузка...</div>
+        <div id="video-title" class="video-title" title="" data-i18n="loading">Loading...</div>
 
         <button id="primary-pip-btn" class="primary-btn" type="button">
           <svg class="btn-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <rect x="2" y="4" width="20" height="15" rx="2.5"></rect>
             <rect x="12" y="10.5" width="8" height="6" rx="1.4" fill="currentColor" stroke="none"></rect>
           </svg>
-          <span id="primary-pip-label">Открыть в мини-окне</span>
+          <span id="primary-pip-label" data-i18n="openMiniBtn">Open in mini-window</span>
           <kbd class="kbd-hint">Alt+P</kbd>
         </button>
 
         <!-- Remote Media Controls -->
         <div class="controls-bar">
-          <button id="ctrl-play" class="ctrl-btn" type="button" title="Пауза / Воспроизведение">
+          <button id="ctrl-play" class="ctrl-btn" type="button" data-i18n-title="playPauseTitle" title="Play / Pause">
             <svg id="icon-play" viewBox="0 0 24 24" width="15" height="15" fill="currentColor">
               <polygon points="6,4 20,12 6,20"></polygon>
             </svg>
@@ -88,15 +94,15 @@
             </svg>
           </button>
 
-          <button id="ctrl-back" class="ctrl-btn ctrl-seek" type="button" title="Назад на 10 сек">
+          <button id="ctrl-back" class="ctrl-btn ctrl-seek" type="button" data-i18n-title="seekBackTitle" title="Back 10 sec">
             <span>-10</span>
           </button>
 
-          <button id="ctrl-fwd" class="ctrl-btn ctrl-seek" type="button" title="Вперёд на 10 сек">
+          <button id="ctrl-fwd" class="ctrl-btn ctrl-seek" type="button" data-i18n-title="seekFwdTitle" title="Forward 10 sec">
             <span>+10</span>
           </button>
 
-          <button id="ctrl-mute" class="ctrl-btn" type="button" title="Звук вкл / выкл (Alt+M)">
+          <button id="ctrl-mute" class="ctrl-btn" type="button" data-i18n-title="muteTitle" title="Mute / Unmute (Alt+M)">
             <svg id="icon-vol" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
               <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
@@ -110,14 +116,14 @@
           </button>
 
           <div class="volume-wrap">
-            <input id="ctrl-volume" class="volume-slider" type="range" min="0" max="100" value="100" aria-label="Громкость" />
+            <input id="ctrl-volume" class="volume-slider" type="range" min="0" max="100" value="100" aria-label="Volume" />
             <span id="volume-val" class="volume-val">100%</span>
           </div>
         </div>
 
         <!-- Playback Speed (hidden on live streams) -->
         <div id="speed-row" class="speed-row hidden">
-          <span class="speed-label">Скорость</span>
+          <span class="speed-label" data-i18n="speedLabel">Speed</span>
           <div class="speed-pills">
             <button class="speed-pill" data-rate="0.75" type="button">0.75×</button>
             <button class="speed-pill active" data-rate="1" type="button">1×</button>
@@ -134,7 +140,7 @@
     <!-- Other Open Media Tabs -->
     <section id="tabs-section" class="card tabs-section hidden">
       <div class="section-header">
-        <span id="tabs-section-title" class="section-title">Другие вкладки с видео</span>
+        <span id="tabs-section-title" class="section-title" data-i18n="otherTabsTitle">Other video tabs</span>
         <span id="tabs-count" class="count-pill">0</span>
       </div>
       <div id="tabs-list" class="tabs-list"></div>
@@ -143,44 +149,44 @@
     <!-- Windows Game Overlay Helper Card -->
     <section id="helper-card" class="card helper-card">
       <div class="section-header">
-        <span class="section-title">Поверх окон и игр (Windows)</span>
-        <span id="helper-pill" class="helper-pill offline">Проверка...</span>
+        <span class="section-title" data-i18n="helperSectionTitle">Always On Top &amp; Games (Windows)</span>
+        <span id="helper-pill" class="helper-pill offline" data-i18n="helperChecking">Checking...</span>
       </div>
 
       <div id="helper-offline" class="helper-offline hidden">
-        <p class="helper-note">
-          Запусти <code>windows-helper\Запустить_Поверх_Игр.bat</code> — он убирает рамку Chrome у всех мини-окон (делает их безрамочными) и держит их поверх программ и игр.
+        <p id="helper-offline-note" class="helper-note">
+          Run <code>windows-helper\Start_AlwaysOnTop.bat</code> — removes Chrome's frame from all mini-windows (0 px borderless) and keeps them above apps and games.
         </p>
-        <button id="helper-retry-btn" class="mini-btn accent full-w" type="button">Проверить подключение</button>
+        <button id="helper-retry-btn" class="mini-btn accent full-w" type="button" data-i18n="helperRetryBtn">Check connection</button>
       </div>
 
       <div id="helper-online" class="helper-online hidden">
         <label class="toggle-row">
           <div class="toggle-info">
-            <span class="toggle-title">Удерживать все окна поверх</span>
-            <span class="toggle-sub">Поверх вкладок, программ и игр</span>
+            <span class="toggle-title" data-i18n="hlpTopmostTitle">Keep all windows on top</span>
+            <span class="toggle-sub" data-i18n="hlpTopmostSub">Above browser tabs, apps, and games</span>
           </div>
           <input id="hlp-topmost" class="switch" type="checkbox" checked />
         </label>
 
         <label class="toggle-row">
           <div class="toggle-info">
-            <span class="toggle-title">Усиленный DWM-оверлей</span>
-            <span class="toggle-sub">Зеркало поверх Hunt / DX12 (Ctrl+Alt+O)</span>
+            <span class="toggle-title" data-i18n="hlpDwmTitle">Enhanced DWM Overlay</span>
+            <span class="toggle-sub" data-i18n="hlpDwmSub">GPU mirror over DX12 / borderless games (Ctrl+Alt+O)</span>
           </div>
           <input id="hlp-dwm" class="switch" type="checkbox" />
         </label>
 
         <label class="toggle-row">
           <div class="toggle-info">
-            <span class="toggle-title">Сквозной клик в играх</span>
-            <span class="toggle-sub">Клики проходят в игру (Ctrl+Alt+L)</span>
+            <span class="toggle-title" data-i18n="hlpClickTitle">Click-through gaming mode</span>
+            <span class="toggle-sub" data-i18n="hlpClickSub">Mouse clicks pass through to games (Ctrl+Alt+L)</span>
           </div>
           <input id="hlp-clickthrough" class="switch" type="checkbox" />
         </label>
 
         <div class="pos-row">
-          <span class="pos-label">Прозрачность</span>
+          <span class="pos-label" data-i18n="opacityLabel">Opacity</span>
           <div class="seg-control">
             <button class="seg-btn op-btn active" data-op="100" type="button">100%</button>
             <button class="seg-btn op-btn" data-op="85" type="button">85%</button>
@@ -191,62 +197,62 @@
 
         <label class="toggle-row">
           <div class="toggle-info">
-            <span class="toggle-title">Автозапуск с Windows</span>
-            <span class="toggle-sub">Всегда готов в трее без ручного запуска</span>
+            <span class="toggle-title" data-i18n="hlpAutostartTitle">Start with Windows</span>
+            <span class="toggle-sub" data-i18n="hlpAutostartSub">Always ready in the tray automatically</span>
           </div>
           <input id="hlp-autostart" class="switch" type="checkbox" />
         </label>
 
-        <button id="hlp-pin-now" class="mini-btn accent full-w" type="button">Поднять все окна поверх сейчас (Ctrl+Alt+T)</button>
+        <button id="hlp-pin-now" class="mini-btn accent full-w" type="button" data-i18n="hlpPinNowBtn">Raise all windows on top now (Ctrl+Alt+T)</button>
       </div>
     </section>
 
     <!-- Clean Settings -->
     <section class="card settings-card">
       <div class="section-header">
-        <span class="section-title">Настройки</span>
+        <span class="section-title" data-i18n="settingsSectionTitle">Settings</span>
       </div>
 
       <div class="mode-block">
-        <span class="toggle-title">Режим открытия</span>
+        <span class="toggle-title" data-i18n="windowModeTitle">Window mode</span>
         <div class="seg-control mode-seg">
-          <button class="seg-btn mode-btn active" data-mode="multi" type="button">Несколько мини-окон</button>
-          <button class="seg-btn mode-btn" data-mode="pip" type="button">1 окно (PiP)</button>
+          <button class="seg-btn mode-btn active" data-mode="multi" type="button" data-i18n="modeMultiBtn">Multiple mini-windows</button>
+          <button class="seg-btn mode-btn" data-mode="pip" type="button" data-i18n="modePipBtn">Single window (PiP)</button>
         </div>
-        <span id="mode-hint" class="toggle-sub">Открывает 2, 3 и больше чистых мини-окон без рамки браузера одновременно</span>
+        <span id="mode-hint" class="toggle-sub">Opens 2, 3 or more borderless mini-windows simultaneously</span>
       </div>
 
       <label class="toggle-row">
         <div class="toggle-info">
-          <span class="toggle-title">Эко-режим (ЦП и ОЗУ)</span>
-          <span class="toggle-sub">Авто 480p в мини-окнах (в 3–5× меньше GPU/ОЗУ)</span>
+          <span class="toggle-title" data-i18n="ecoTitle">Eco Mode (CPU &amp; RAM)</span>
+          <span class="toggle-sub" data-i18n="ecoSub">Auto 480p in mini-windows (3–5× less GPU/RAM)</span>
         </div>
         <input id="opt-eco" class="switch" type="checkbox" />
       </label>
 
-      <button id="free-ram-btn" class="mini-btn accent full-w" type="button">Освободить ОЗУ фоновых вкладок</button>
+      <button id="free-ram-btn" class="mini-btn accent full-w" type="button" data-i18n="freeRamBtn">Free RAM of background tabs</button>
 
       <label class="toggle-row">
         <div class="toggle-info">
-          <span class="toggle-title">Кнопка поверх плеера</span>
-          <span class="toggle-sub">Появляется при наведении мыши на видео</span>
+          <span class="toggle-title" data-i18n="hoverBtnTitle">Hover button over video</span>
+          <span class="toggle-sub" data-i18n="hoverBtnSub">Appears when hovering over any video player</span>
         </div>
         <input id="opt-hoverbtn" class="switch" type="checkbox" checked />
       </label>
 
       <div id="pos-row" class="pos-row">
-        <span class="pos-label">Позиция кнопки</span>
+        <span class="pos-label" data-i18n="posLabel">Button position</span>
         <div class="seg-control">
-          <button class="seg-btn pos-btn active" data-pos="top-center" type="button">Сверху</button>
-          <button class="seg-btn pos-btn" data-pos="top-right" type="button">Справа</button>
-          <button class="seg-btn pos-btn" data-pos="bottom-right" type="button">Внизу</button>
+          <button class="seg-btn pos-btn active" data-pos="top-center" type="button" data-i18n="posTop">Top</button>
+          <button class="seg-btn pos-btn" data-pos="top-right" type="button" data-i18n="posRight">Right</button>
+          <button class="seg-btn pos-btn" data-pos="bottom-right" type="button" data-i18n="posBottom">Bottom</button>
         </div>
       </div>
 
       <label id="site-disable-row" class="toggle-row hidden">
         <div class="toggle-info">
-          <span id="site-disable-title" class="toggle-title">Отключить кнопку на этом сайте</span>
-          <span class="toggle-sub">Скрыть кнопку поверх видео для домена</span>
+          <span id="site-disable-title" class="toggle-title">Disable button on this site</span>
+          <span class="toggle-sub" data-i18n="siteDisableSub">Hide the video hover button for this domain</span>
         </div>
         <input id="opt-site-disabled" class="switch" type="checkbox" />
       </label>
@@ -255,15 +261,15 @@
     <!-- Gaming & Multi-Window Guide -->
     <details class="card tips-card">
       <summary class="tips-summary">
-        <span>Как открыть несколько окон и смотреть поверх игр</span>
+        <span data-i18n="tipsSummary">How to open multiple windows &amp; watch over games</span>
         <svg class="chevron" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <polyline points="6 9 12 15 18 9"></polyline>
         </svg>
       </summary>
-      <ul class="tips-list">
-        <li><strong>Несколько мини-окон сразу:</strong> нажимай <b>«+ Мини-окно»</b> на любых вкладках Twitch, Kick или YouTube — каждое видео откроется в чистом мини-окне без рамки браузера.</li>
-        <li><strong>Управление мини-окном:</strong> наведи мышь на верх мини-окна — появится панель <b>«⠿ Перетащить»</b>, шестерёнка <b>⚙</b> (звук, качество, размер S/M/L, масштаб, яркость и прозрачность этого окна), кнопка <b>↩</b> (вернуть во вкладку) и <b>×</b> (закрыть).</li>
-        <li><strong>Поверх игр:</strong> <code>Ctrl+Alt+O</code> — усиленный DWM-оверлей для Hunt / DX12, <code>Ctrl+Alt+L</code> — сквозной клик, <code>Ctrl+Alt+T</code> — поднять все мини-окна поверх.</li>
+      <ul id="tips-list" class="tips-list">
+        <li><strong>Multiple mini-windows at once:</strong> click <b>"+ Mini-window"</b> on any Twitch, Kick, or YouTube tabs — each video opens in a clean borderless mini-window.</li>
+        <li><strong>In-window controls:</strong> hover the top edge of any mini-window for <b>"⠿ Drag"</b>, reload <b>↻</b>, mini gear <b>⚙</b> (volume, quality, S/M/L size, fit, brightness, and per-window opacity), return <b>↩</b>, and close <b>×</b>.</li>
+        <li><strong>Over games:</strong> <code>Ctrl+Alt+O</code> — enhanced DWM overlay for DX12 / borderless games, <code>Ctrl+Alt+L</code> — click-through mode, <code>Ctrl+Alt+T</code> — raise all mini-windows on top.</li>
       </ul>
     </details>
   </div>

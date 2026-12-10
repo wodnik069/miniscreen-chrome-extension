@@ -1,9 +1,9 @@
 {
   "manifest_version": 3,
-  "name": "MiniScreen — Картинка в картинке",
+  "name": "MiniScreen — Borderless Floating Mini-Windows",
   "short_name": "MiniScreen",
-  "version": "3.7.0",
-  "description": "Плавающее мини-окно поверх вкладок, приложений и игр для Twitch, Kick, YouTube и любых видео.",
+  "version": "3.8.0",
+  "description": "Open multiple always-on-top borderless floating video mini-windows (Twitch, Kick, YouTube, any HTML5 video) over browser tabs, apps, and games.",
   "minimum_chrome_version": "111.0",
   "icons": {
     "16": "icons/icon16.png",
@@ -12,7 +12,7 @@
     "128": "icons/icon128.png"
   },
   "action": {
-    "default_title": "MiniScreen — Картинка в картинке (Alt+P)",
+    "default_title": "MiniScreen — Floating Mini-Windows (Alt+P)",
     "default_popup": "popup/popup.html",
     "default_icon": {
       "16": "icons/icon16.png",
@@ -62,14 +62,14 @@
         "default": "Alt+P",
         "mac": "Alt+P"
       },
-      "description": "Открыть / закрыть плавающее мини-окно (PiP)"
+      "description": "Open / return floating mini-window"
     },
     "toggle-mute": {
       "suggested_key": {
         "default": "Alt+M",
         "mac": "Alt+M"
       },
-      "description": "Включить / выключить звук видео"
+      "description": "Mute / unmute video"
     }
   }
 }

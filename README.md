@@ -1,92 +1,164 @@
-# MiniScreen — Несколько плавающих мини-окон для Chrome поверх вкладок, программ и игр
+# MiniScreen — Multiple Borderless Floating Mini-Windows for Chrome
 
-Расширение для **Google Chrome (Manifest V3)** + лёгкий нативный Windows-помощник **MiniScreenHelper** (C# / Win32, 0% инъекций в игры). Позволяет открывать **одновременно 2, 3 и более стримов или видео** (Twitch, Kick, YouTube и любые HTML5-сайты) в независимых мини-окнах поверх всех вкладок браузера, программ и игр — без перезагрузки трансляций.
-
-## Возможности (v3.7.0)
-
-- **Несколько настоящих безрамочных мини-окон (`0 px` шапки, по умолчанию):** открывай сразу **2, 3, 4 и больше** стримов/видео (Twitch, Kick, YouTube) в чистых скруглённых мини-окнах **вообще без серой полосы, заголовка и адресной строки Chrome** и без мусора в панели задач (`MiniWindowHost` + `SetParent` + Windows 11 `DWMWCP_ROUND` + `Cinema Fill` без перезагрузки стрима, точный 16:9 `480×270`).
-- **Всплывающая мини-шестерёнка `⚙` прямо внутри мини-окна:** наведи мышь на верх мини-окна (`⠿ Перетащить | ⚙ | ↩ | ×`) и нажми `⚙` — доступ к **громкости/mute/паузе**, **выбору качества видео** (YouTube, Twitch, Kick, HLS, Video.js), кнопке **«Догнать эфир»** (или `-10с/+10с` и скорости для VOD), **пресетам размера** (`S 360 / M 480 / L 640`), **масштабу** (`Вписать / Заполнить`), **приглушению яркости** (`100 / 80 / 60%`) и **индивидуальной прозрачности** этого окна (`100 / 85 / 70 / 50%`).
-- **Переключатель режима в настройках:** в попапе можно переключиться между **«Несколько мини-окон»** (безрамочный мульти-режим через помощник) и **«1 окно (PiP)»** (стандартный Chrome PiP без помощника).
-- **Только по твоему клику** — никакого самопроизвольного открытия/закрытия при переключении вкладок; авто-PiP браузера и сайтов полностью заблокирован.
-- **Всегда поверх окон и игр (Windows 10/11)** — `MiniScreenHelper.exe` держит **все** открытые мини-окна поверх вкладок Chrome, программ и игр (включая DirectX 12 игры вроде Hunt: Showdown 1896).
-- **Игровой режим** — сквозной клик (`Ctrl + Alt + L`), прозрачность (`100% / 85% / 70% / 50%`) и безрамочный GPU **DWM-оверлей** (`Ctrl + Alt + O`, на базе `DwmRegisterThumbnail` + `DWM_TNP_RECTSOURCE`) для обхода конфликтов Windows 11 MPO.
-- **Безопасно для античитов (EAC / Vanguard / BattlEye)** — помощник **не внедряется** в процессы игр и не читает их память, работая исключительно через штатные Win32/DWM API с окнами Chrome.
+A **Google Chrome (Manifest V3)** extension paired with a lightweight native Windows companion (**MiniScreenHelper**, C# / Win32 / DWM — **0% game-process injection**). Open **2, 3, 5, or 10+ simultaneous live streams or videos** (Twitch, Kick, YouTube, and any HTML5 video site) in clean, **0-pixel-chrome borderless floating mini-windows** that stay on top of browser tabs, desktop apps, and DirectX 12 borderless-windowed games — without reloading your streams.
 
 ---
 
-## Эволюция проекта: от `v1.0.0` к `v3.7.0`
+## Key Features (`v3.8.0`)
 
-Полный технический разбор каждого релиза — в [CHANGELOG.md](./CHANGELOG.md), а живой дифф между первой и текущей версией доступен прямо на GitHub по тегам `v1.0.0...v3.7.0`.
+- **Multiple True Borderless Mini-Windows (0 px Chrome Bar):** Open as many simultaneous Twitch, Kick, YouTube, or HTML5 video mini-windows as you need — with **zero** title bar, **zero** address bar, **zero** Windows gray frame, and no taskbar clutter (`MiniWindowHost` + `SetParent` + Windows 11 rounded corners `DWMWCP_ROUND` + non-destructive CSS Cinema Fill at an exact 16:9 `480×270` default).
+- **Hardware VSync-Locked Drag & Resize (60–240 Hz):** Smooth, stutter-free dragging and corner resizing synchronized 1:1 with your monitor refresh rate via `DwmFlush()`.
+- **Built-in Mini Gear (`⚙`) & Hover HUD Inside Every Mini-Window:** Hover the top edge of any mini-window to reveal the slim capsule (`[ ⠿ Drag | ↻ | ⚙ | ↩ | × ]`):
+  - **Drag (`⠿`)**, **In-place Reload (`↻`)** (fixes a stalled stream without leaving the mini-window), **Return to Tab (`↩`)** without reloading, and **Close (`×`)**.
+  - **Mini Gear (`⚙`) Popover:** Play/Pause, Mute, Volume `0–100%`, **Catch up (LIVE)** for livestreams or `-10s / +10s` & speed `1×–2×` for VODs/videos, **Video Quality Selector** (YouTube, Twitch, Kick Amazon IVS, HLS.js, Video.js + native menu portal), **Window Size Presets** (`S 360` / `M 480` / `L 640`), **Picture Fit** (`Fit` / `Fill`), **Night Dimmer** (`☀100 / 80 / 60%`), and **Per-Window Opacity** (`100 / 85 / 70 / 50%`).
+- **Always On Top Over Apps & Games (Windows 10/11):** `MiniScreenHelper.exe` keeps every open mini-window above browser tabs, desktop apps, and borderless-windowed games (including DirectX 12 titles).
+- **Gaming Mode Features:**
+  - **Enhanced DWM Overlay (`Ctrl + Alt + O`):** GPU-composited mirror (`DwmRegisterThumbnail`) that bypasses Windows 11 MPO / Independent Flip conflicts over DX12 games.
+  - **Click-Through Mode (`Ctrl + Alt + L`):** Mouse clicks pass right through mini-windows into your game.
+  - **Global & Per-Window Opacity (`100% / 85% / 70% / 50%`)**.
+- **Anti-Cheat Safe (EAC / Vanguard / BattlEye):** `MiniScreenHelper.exe` **never** injects into game processes, reads game memory, or hooks graphics APIs — it only uses standard Win32/DWM window APIs on Chrome windows and its own overlay containers.
+- **Deep CPU, GPU & RAM Optimization:**
+  - Automatically collapses Twitch chat/sidebar, Kick chat, and suspends YouTube live chat `iframe#chatframe` while in mini-window mode (restored cleanly on return), freeing **~150–250 MB RAM per stream**.
+  - Freezes hidden page subtrees (`content-visibility: hidden; contain: strict`) and preserves zero-copy DirectComposition GPU video overlays at 100% brightness.
+  - **Eco Mode (`480p`)** + automatic decoder protection when `5+` mini-windows are open simultaneously (3–5× less VRAM/CPU decode load, auto-restores full quality on return).
+  - **One-Click "Free RAM of background tabs"** button (`chrome.tabs.discard()`) + automatic Working Set trimming (`~1–2 MB` RAM footprint for `MiniScreenHelper.exe`, `0.00 ms` idle CPU).
+- **Built-in `EN / RU` Language Switcher:** Switch the entire extension UI (popup, in-window HUD, Mini Gear, right-click menu, and Windows tray menu) between **English** and **Russian** in one click.
+- **Manual-Only Control:** Mini-windows only open when you click — browser and site Auto-PiP on tab switch is completely blocked. Includes a toggle to switch back to classic **Single window (PiP)** mode if you ever want to run without the Windows helper.
+
+---
+
+## Step-by-Step Installation Guide
+
+### Option 1: Pre-Built Release ZIP (Recommended)
+
+1. **Download the latest release:**
+   - Go to [Releases](../../releases) and download **`MiniScreen-v3.8.0.zip`**.
+   - Extract the ZIP archive into a permanent folder (for example, `C:\Tools\MiniScreen`). *Do not delete this folder after loading it in Chrome.*
+2. **Load the extension in Google Chrome:**
+   - Open `chrome://extensions` in your Chrome address bar.
+   - Toggle **Developer mode** ON in the top-right corner.
+   - Click **Load unpacked** (top-left) and select the extracted folder (the one containing `manifest.json`).
+   - *(Optional)* Click the puzzle icon in Chrome's toolbar and **pin MiniScreen** for quick access.
+3. **Start the Windows Always-On-Top Helper (for borderless multi-windows & games):**
+   - Open the `windows-helper` folder inside your extracted directory.
+   - Double-click **`Start_AlwaysOnTop.bat`**.
+   - A MiniScreen icon will appear in your Windows system tray, and the extension popup will show **Active** under *Always On Top & Games (Windows)*.
+   - *(Optional)* Turn on **Start with Windows** directly inside the extension popup (or run `windows-helper\Toggle_Autostart.bat`) so the helper starts automatically on login.
+
+### Option 2: Build From Source (`git clone`)
+
+1. Clone this repository:
+   ```bash
+   git clone https://github.com/wodnik069/miniscreen-chrome-extension.git
+   ```
+2. Load the cloned folder in `chrome://extensions` via **Developer mode → Load unpacked**.
+3. Double-click **`windows-helper\Start_AlwaysOnTop.bat`** — if `MiniScreenHelper.exe` is not present, it automatically compiles the x64 binary in ~1 second using Windows' built-in `.NET Framework 4` compiler (`build_helper.bat` / `csc.exe`, no Visual Studio or SDK required) and launches it in the tray.
+
+---
+
+## How to Use
+
+1. **Open a mini-window:**
+   - Hover over any video on Twitch, Kick, YouTube, or any HTML5 video site and click the floating **Mini-window** pill — **or** press **`Alt + P`** — **or** open the MiniScreen popup and click **Open in mini-window**.
+2. **Open multiple mini-windows at once:**
+   - Open the MiniScreen popup and click **`+ Mini-window`** next to each video tab you want to pop out (you can open 2, 3, 5, or 10+ streams at once without closing the popup).
+3. **Move, resize, and control any mini-window:**
+   - **Move:** Hover the top edge of the mini-window, grab **`⠿ Drag`**, and move it anywhere on your screen (even to the very top edge).
+   - **Resize:** Drag the subtle grip in the **bottom-right corner** (`◢`), or pick **`S (360)` / `M (480)` / `L (640)`** inside **`⚙`**.
+   - **Settings (`⚙`):** Adjust volume, mute, play/pause, catch up to LIVE, switch video quality, toggle Fit/Fill, dim brightness for dark games, or set individual window opacity.
+   - **Reload (`↻`):** Reload a single stream right inside its mini-window if it buffers or errors.
+   - **Return (`↩`) / Close (`×`):** Click **`↩`** to dock the stream back into your main Chrome window without reloading, or **`×`** to close that mini-window.
+4. **Watch over games:**
+   - Set your game's display mode to **Borderless Windowed** (or **Windowed**).
+   - Keep `MiniScreenHelper.exe` running in the tray.
+   - If a DirectX 12 game still draws over the mini-window, press **`Ctrl + Alt + O`** to enable **Enhanced DWM Overlay**.
+   - Press **`Ctrl + Alt + L`** to toggle **Click-Through Mode** so mouse clicks go straight into your game.
+5. **Switch language (`EN` / `RU`):**
+   - Click **`EN`** or **`RU`** in the top-right corner of the extension popup — the popup, in-window HUD, Mini Gear, context menu, and Windows tray menu switch immediately.
+
+---
+
+## Keyboard Shortcuts
+
+| Shortcut | Action |
+| :--- | :--- |
+| `Alt + P` | Open / return mini-window for the current tab |
+| `Alt + M` | Mute / unmute active video |
+| `Ctrl + Alt + T` | Force-raise all mini-windows above games and apps |
+| `Ctrl + Alt + O` | Toggle **Enhanced DWM Overlay** (for DirectX 12 / borderless games) |
+| `Ctrl + Alt + L` | Toggle **Click-Through Gaming Mode** (mouse clicks pass into the game) |
+
+> You can customize `Alt + P` and `Alt + M` anytime by clicking the keyboard icon in the popup header (`chrome://extensions/shortcuts`).
+
+---
+
+## Tips & Troubleshooting
+
+- **Watching 6–10+ simultaneous streams on a dual-GPU laptop (iGPU + NVIDIA/AMD dGPU):**
+  - Windows runs Chrome on the integrated GPU by default (often limited to `512 MB` dedicated VRAM and ~6–8 concurrent hardware decode sessions).
+  - MiniScreen automatically engages `480p` Eco Mode at `5+` open mini-windows to prevent decoder crashes, and you can also enable **Eco Mode (CPU & RAM)** permanently in Settings.
+  - For maximum multi-stream headroom, open **Windows Settings → System → Display → Graphics**, select **Google Chrome (`chrome.exe`)**, and set it to **High Performance (dedicated GPU)**, then restart Chrome.
+- **Mini-windows still show Chrome's title/address bar:**
+  - Make sure `windows-helper\Start_AlwaysOnTop.bat` is running and the popup shows **Active** under *Always On Top & Games (Windows)*.
+- **Need to detach all mini-windows back into Chrome at once:**
+  - Click **Return all** in the popup, or right-click the MiniScreen tray icon and choose **Detach all mini-windows back to Chrome**.
+
+---
+
+## Project Evolution: `v1.0.0` → `v3.8.0`
+
+Read the full engineering breakdown in [CHANGELOG.md](./CHANGELOG.md), or view the live diff on GitHub via [`v1.0.0...v3.8.0`](../../compare/v1.0.0...v3.8.0).
 
 ```mermaid
 flowchart LR
-    v10["v1.0.0<br/>Chrome PiP MV3<br/>1 окно + Auto-PiP"] --> v11["v1.1.0<br/>+ MiniScreenHelper.exe<br/>Win32 Topmost & DWM<br/>поверх Hunt / DX12"]
-    v11 --> v12["v1.2.0 / v1.2.1<br/>Координация 2 вкладок<br/>+ отключение Auto-PiP"]
-    v12 --> v13["v1.3.0<br/>Фикс SWP_SHOWWINDOW<br/>(убраны зомби-окна)<br/>и EXIT_ALL_PIP"]
-    v13 --> v20["v2.0.0–v2.1.0<br/>Многооконный Cinema Fill<br/>+ переключатель режимов"]
-    v20 --> v30["v3.0.0<br/>Настоящие безрамочные<br/>мульти-мини-окна<br/>SetWindowRgn + 120Hz Drag"]
+    v10["v1.0.0<br/>Chrome PiP MV3<br/>Single Window"] --> v11["v1.1.0<br/>+ MiniScreenHelper.exe<br/>Win32 Topmost & DWM<br/>Over DX12 Games"]
+    v11 --> v13["v1.2.0–v1.3.0<br/>Multi-Tab PiP Fixes<br/>Manual-Only Mode"]
+    v13 --> v21["v2.0.0–v2.1.0<br/>Multi-Window Cinema Fill<br/>+ Mode Switcher"]
+    v21 --> v32["v3.0.0–v3.2.0<br/>0px Borderless Hosts<br/>+ In-Window Mini Gear"]
+    v32 --> v35["v3.3.0–v3.5.1<br/>VSync 240Hz Drag<br/>CPU Eco & 6+ Recovery"]
+    v35 --> v38["v3.6.0–v3.8.0<br/>RAM Auto-Collapse<br/>YouTube Fix & EN/RU UI"]
 ```
 
-| Версия | Ключевой этап | Решённая проблема |
+| Version | Milestone | Problem Solved |
 | :--- | :--- | :--- |
-| **`v1.0.0`** | Базовое расширение MV3 | Стандартный `requestPictureInPicture()`, обход `disablePictureInPicture`, Shadow DOM кнопка поверх плеера, пульт управления в попапе. |
-| **`v1.1.0`** | Windows-помощник (`MiniScreenHelper.exe`) | На Windows 11 игры на DX12 (Hunt: Showdown 1896) перекрывали Chrome PiP даже в «Оконном без рамок». Добавлен Win32 Topmost Lock, DWM-оверлей (`DwmRegisterThumbnail`), сквозной клик и мост `127.0.0.1:47891`. |
-| **`v1.2.0`** | Координация нескольких вкладок | Предотвращение перехвата PiP между вкладками (`GLOBAL_PIP_STATE`), восстановление GPU-слоя `<video>` при возврате на вкладку (`restoreVideoSurface`). |
-| **`v1.2.1`** | Только ручное открытие | Выключение авто-PiP по умолчанию и блокировка скрытого браузерного Auto-PiP Chrome. |
-| **`v1.3.0`** | Фикс зависающего «зомби»-окна | Устранён баг с флагом `SWP_SHOWWINDOW` и ложным захватом попапов Chrome, из-за которых закрытое окно PiP воскрешалось и две вкладки зависали в PiP одновременно. |
-| **`v2.0.0`** | Многооконная архитектура | Полный отказ от ограничений 1-оконного Chrome PiP и настроек авто-PiP: независимые окна `chrome.windows` с обратимым Cinema Fill + многооконный `MiniScreenHelper.exe`. |
-| **`v2.1.0`** | Переключатель режимов в настройках | Выбор между нативным `Мини-окно (PiP)` и многооконным режимом в 1 клик. |
-| **`v3.0.0`** | Безрамочные мульти-мини-окна | Первая реализация обрезки Chrome-рамки через `SetWindowRgn` + HUD-панель по наведению (120 Гц перетаскивание, ресайз за угол, `↩` и `×`). |
-| **`v3.1.0`** | Полное удаление верхней полосы (`0 px`) | Переход с `SetWindowRgn` на нативный Windows 11 контейнер `MiniWindowHost` (`SetParent` + `WS_CHILD` + `DWMWCP_ROUND`): полностью исчезла тёмная верхняя полоса `#202020` с классическим `×`, выровнены точные пропорции 16:9 (`480×270`) и сужена HUD-капсула до `24 px`. |
-| **`v3.2.0`** | Мини-шестерёнка `⚙` внутри мини-окна | Встроенный быстрый пульт прямо в каждом мини-окне: громкость, пауза, «Догнать эфир» / скорость, выбор качества (YouTube / Twitch / Kick IVS / HLS / Video.js + порталы меню), пресеты размера S/M/L, масштаб, яркость и индивидуальная прозрачность окна. |
-| **`v3.3.0`** | Мгновенный 16:9 без полос и чистое мини-окно | Стартовый размер сразу фиксируется в точные `480×270` (без чёрных полос сверху/снизу), кнопка «Мини-окно ×» полностью скрывается во всех фреймах (включая осиротевшие после обновления), а мост качества в MAIN world обновляется без перезагрузки вкладок. |
-| **`v3.4.0`** | Аудит, оптимизация и плавное VSync-перетаскивание | Выделенный поток перетаскивания с аппаратной синхронизацией `DwmFlush()` (60–240 Гц без рывков) и `SWP_NOZORDER`, устранены утечки `Process`/`ManualResetEventSlim`, кэш PID, убран обход `querySelectorAll('*')` и шторм `MutationObserver` от чата Twitch/Kick. |
-| **`v3.5.0`** | Глубокая оптимизация ЦП/GPU и Эко-режим | Заморозка скрытых поддеревьев чата/сайдбаров (`content-visibility: hidden; contain: strict`), убран фоновый `backdrop-filter` и `timeupdate` 4 Гц, авто-пауза превью-видео, опция **«Эко-режим ЦП (480p в мини-окнах)»** с авто-возвратом качества и watchdog `450/1000 мс`. |
-| **`v3.5.1`** | Фикс пустого 6–7-го мини-окна | Самовосстановление `isTaggedPlayerHealthy()` / `ensureMiniPlayerReady()` для фоновых вкладок и React `<768px` перемонтирований, снят дедлок `content-visibility: hidden` и отфильтрованы служебные iframe. |
-| **`v3.6.0`** | Глубокая оптимизация ОЗУ (Chrome + Helper) | Авто-сворачивание чата/сайдбара Twitch и Kick + пауза `iframe#chatframe` YouTube при входе в мини-окно (экономия ~150–250 МБ/вкладку), кнопка **«Освободить ОЗУ фоновых вкладок»** (`chrome.tabs.discard`), авто-очистка DOM/React-ссылок, zero-alloc watchdog и сжатие Working Set `MiniScreenHelper.exe` (~50 МБ → ~1–2 МБ). |
-| **`v3.7.0`** | Фикс чёрного экрана YouTube и защита 5–11 стримов | Исправлен коллапс YouTube `.html5-video-container` (`height: 0px` → `100%`) и inline `top/left` на `<video>`, убран лишний `filter: brightness(1)` (возвращены zero-copy GPU-оверлеи), добавлены авто-защита видеодекодера при 5+ стримах (`480p`), кнопка `↻` перезагрузки прямо в мини-окне и бесшовный `2.5 с` grace-period в `MiniScreenHelper.exe`. |
+| **`v1.0.0`** | Initial MV3 Extension | Standard `requestPictureInPicture()`, `disablePictureInPicture` bypass, Shadow DOM hover button, popup media remote. |
+| **`v1.1.0`** | Native Windows Helper (`MiniScreenHelper.exe`) | DirectX 12 borderless games on Windows 11 covered Chrome PiP windows. Added Win32 Topmost Lock, DWM Overlay (`DwmRegisterThumbnail`), click-through mode, and `127.0.0.1:47891` bridge. |
+| **`v1.2.0`** | Multi-Tab PiP Coordination | Prevented sibling tabs from hijacking PiP (`GLOBAL_PIP_STATE`) and restored frozen `<video>` GPU surfaces (`restoreVideoSurface`). |
+| **`v1.2.1`** | Manual-Only Trigger | Disabled auto-PiP by default and blocked hidden browser/site Auto-PiP. |
+| **`v1.3.0`** | Zombie PiP Window Fix | Removed `SWP_SHOWWINDOW` resurrection bug and added `EXIT_ALL_PIP`. |
+| **`v2.0.0`** | Multi-Window Architecture | Overcame Chrome's 1-window PiP limit via independent `chrome.windows` popups with non-destructive CSS Cinema Fill + multi-window `MiniScreenHelper.exe`. |
+| **`v2.1.0`** | Window Mode Switcher | One-click toggle between Multiple Mini-Windows and Single Window (PiP). |
+| **`v3.0.0`** | Borderless Multi-Windows | First chrome-cropping pass via `SetWindowRgn` + hover HUD (120 Hz drag, corner resize, `↩`, `×`). |
+| **`v3.1.0`** | True `0 px` Chrome Header | Replaced `SetWindowRgn` (which left a 30 px Win11 gray bar) with native `MiniWindowHost` (`SetParent` + `WS_CHILD` + `DWMWCP_ROUND`), exact 16:9 `480×270`, and a 24 px HUD capsule. |
+| **`v3.2.0`** | In-Window Mini Gear (`⚙`) | Built-in quick controls inside every mini-window: volume, play/pause, Catch up LIVE / speed, universal quality selector (YouTube / Twitch / Kick IVS / HLS / Video.js), S/M/L presets, Fit/Fill, brightness dimmer, and per-window opacity. |
+| **`v3.3.0`** | Instant 16:9 & Clean HUD | Zero black bars immediately on open, hover pill strictly hidden inside all frames of mini-windows, hot-upgradeable MAIN-world quality bridge. |
+| **`v3.4.0`** | Audit & Hardware VSync Drag | Dedicated `DwmFlush()` VSync drag/resize thread (`SWP_NOZORDER`), eliminated `Process`/`ManualResetEventSlim` handle leaks, cached PID lookup, removed `querySelectorAll('*')` and chat DOM storms. |
+| **`v3.4.1`** | HUD Recovery Fix | Fixed stuck interaction state after unfocused `SWP_NOACTIVATE` drag release via `e.buttons` self-healing. |
+| **`v3.5.0`** | Deep CPU/GPU Optimization | Froze hidden chat/sidebar DOM subtrees (`content-visibility: hidden; contain: strict`), removed hidden `backdrop-filter` and 4 Hz `timeupdate`, added Eco Mode (`480p`) and adaptive `450/1000 ms` watchdog. |
+| **`v3.5.1`** | 6th–7th+ Window Recovery | Fixed `content-visibility: hidden` deadlock on background tabs and React `<768px` remounts via `isTaggedPlayerHealthy()` / `ensureMiniPlayerReady()`. |
+| **`v3.6.0`** | Deep RAM Reduction | Auto-collapsed Twitch/Kick chat & sidebars and suspended YouTube `iframe#chatframe` in mini-windows (~150–250 MB saved/tab), added 1-click background tab RAM discard, zero-alloc watchdog, and Working Set trim (~50 MB → ~1–2 MB). |
+| **`v3.7.0`** | YouTube Black Screen & 5–11 Stream Stability | Fixed YouTube `.html5-video-container` `height: 0px` collapse and inline offsets, restored zero-copy DirectComposition overlays (removed default `filter: brightness(1)`), added auto-480p decoder protection at 5+ windows, in-window `↻` reload button, and 2.5 s reload grace period. |
+| **`v3.8.0`** | Full English Localization & `EN / RU` UI Switcher | Added 1-click `EN / RU` language switcher across popup, in-window HUD, Mini Gear, context menu, and Windows tray menu; renamed batch scripts to clean English; translated full GitHub documentation and releases. |
 
 ---
 
-## Установка
-
-### Вариант 1: Готовый архив (Рекомендуется)
-1. Скачай **`MiniScreen-v3.7.0.zip`** из раздела [Releases](../../releases) и распакуй в удобную папку.
-2. Открой в Chrome `chrome://extensions`, включи **«Режим разработчика»** (справа сверху), нажми **«Загрузить распакованное расширение»** и выбери распакованную папку.
-3. Запусти `windows-helper\Запустить_Поверх_Игр.bat` — появится иконка в трее, а в попапе расширения статус станет **«Активен»** (там же можно включить «Автозапуск с Windows»).
-
-### Вариант 2: Из исходного кода (`git clone`)
-1. Склонируй репозиторий и загрузи папку как распакованное расширение в `chrome://extensions`.
-2. Запусти `windows-helper\Запустить_Поверх_Игр.bat` — скрипт сам соберёт `MiniScreenHelper.exe` (x64) за 1 секунду через встроенный в Windows `.NET Framework 4` (`build_helper.bat`) и запустит его.
-
----
-
-## Горячие клавиши
-
-| Клавиши | Действие |
-| :--- | :--- |
-| `Alt + P` | Открыть / вернуть мини-окно для текущей вкладки |
-| `Alt + M` | Включить / выключить звук видео |
-| `Ctrl + Alt + T` | Принудительно поднять все мини-окна поверх игры |
-| `Ctrl + Alt + O` | Переключить **Усиленный DWM-оверлей** (для DX12-игр вроде Hunt: Showdown) |
-| `Ctrl + Alt + L` | Включить / выключить **Сквозной клик** (мышь проходит сквозь окна в игру) |
-
-## Структура проекта
+## Project Structure
 
 ```text
 ├── manifest.json                         # Chrome Extension Manifest V3
-├── background.js                         # Менеджер нескольких мини-окон, хоткеи, мост к помощнику
+├── background.js                         # Multi-window manager, hotkeys, RAM discard, helper bridge
 ├── content/
-│   ├── autopip-main.js                   # MAIN world: блокировка авто-PiP и снятие disablePictureInPicture
-│   └── content.js                        # Режим Cinema Fill, поиск видео, Shadow DOM кнопка поверх плеера
+│   ├── autopip-main.js                   # MAIN world: Auto-PiP block & universal quality API bridge
+│   └── content.js                        # Cinema Fill, chat auto-collapse, hover pill, HUD & Mini Gear
 ├── popup/
-│   ├── popup.html / popup.css / popup.js # Панель управления всеми окнами, вкладками и Windows-помощником
-├── icons/                                # Векторно отрендеренные PNG-иконки (16/32/48/128)
+│   ├── popup.html / popup.css / popup.js # Bilingual (EN/RU) control panel for windows, tabs & helper
+├── icons/                                # Vector-rendered PNG icons (16/32/48/128 px)
 ├── windows-helper/
-│   ├── MiniScreenHelper.cs               # Нативный C# Win32/DWM помощник (многооконный Topmost + DWM Mirror)
-│   ├── MiniScreenHelper.ico              # Иконка приложения
-│   ├── build_helper.bat                  # Сборка MiniScreenHelper.exe (x64) встроенным csc.exe
-│   ├── Запустить_Поверх_Игр.bat          # Автосборка (если нужно) и запуск в трее
-│   └── Автозапуск_Windows_Вкл_Выкл.bat   # Переключатель автозапуска (HKCU\...\Run)
-└── CHANGELOG.md                          # Подробная история эволюции v1.0.0 → v3.7.0
+│   ├── MiniScreenHelper.cs               # Native C# Win32/DWM helper (0px borderless hosts + DWM overlay)
+│   ├── MiniScreenHelper.exe              # Pre-compiled x64 Windows helper binary
+│   ├── MiniScreenHelper.ico              # Tray & application icon
+│   ├── build_helper.bat                  # Compiles MiniScreenHelper.exe (x64) via built-in csc.exe
+│   ├── Start_AlwaysOnTop.bat             # Auto-builds (if needed) and launches the helper in tray
+│   └── Toggle_Autostart.bat              # Toggles Windows startup entry (HKCU\...\Run)
+└── CHANGELOG.md                          # Detailed engineering history (v1.0.0 → v3.8.0)
 ```

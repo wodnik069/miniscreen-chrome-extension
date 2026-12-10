@@ -1,8 +1,16 @@
 'use strict';
 
-const WORKER_VERSION = '3.7.0';
+const WORKER_VERSION = '3.8.0';
+function detectDefaultLang() {
+  try {
+    return /^ru/i.test(navigator.language || '') ? 'ru' : 'en';
+  } catch (_) {
+    return 'en';
+  }
+}
 const DEFAULT_SETTINGS = {
-  windowMode: 'multi', // 'multi' (несколько безрамочных мини-окон) | 'pip' (1 окно Chrome PiP)
+  language: detectDefaultLang(),
+  windowMode: 'multi', // 'multi' (multiple borderless mini-windows) | 'pip' (single Chrome PiP)
   showHoverButton: true,
   buttonPosition: 'top-center',
   ecoMode: false,
@@ -19,6 +27,7 @@ const MINI_WIN_HEIGHT = 342;
 const MINI_TAG_RE = /^\[MiniScreen(?:\s+#(\d+))?\]\s*/i;
 
 let cachedWindowMode = 'multi';
+let cachedLanguage = detectDefaultLang();
 let miniSeq = 0;
 
 function stripMiniTag(title) {
@@ -29,6 +38,10 @@ function loadCachedSettings() {
   chrome.storage.local.get(DEFAULT_SETTINGS, (stored) => {
     if (chrome.runtime.lastError || !stored) return;
     cachedWindowMode = stored.windowMode === 'pip' ? 'pip' : 'multi';
+    if (stored.language === 'ru' || stored.language === 'en') {
+      cachedLanguage = stored.language;
+      setupContextMenu();
+    }
   });
 }
 
@@ -36,6 +49,10 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local') return;
   if (changes.windowMode && changes.windowMode.newValue) {
     cachedWindowMode = changes.windowMode.newValue === 'pip' ? 'pip' : 'multi';
+  }
+  if (changes.language && (changes.language.newValue === 'ru' || changes.language.newValue === 'en')) {
+    cachedLanguage = changes.language.newValue;
+    setupContextMenu();
   }
 });
 
@@ -706,10 +723,14 @@ async function sendCinemaMode(tabId, enabled, videoFrameId = 0, miniTag = '[Mini
 // =========================================================================
 
 function setupContextMenu() {
+  const title =
+    cachedLanguage === 'ru'
+      ? 'Открыть / вернуть мини-окно (MiniScreen)'
+      : 'Open / return mini-window (MiniScreen)';
   chrome.contextMenus.removeAll(() => {
     chrome.contextMenus.create({
       id: 'miniscreen-toggle-mini',
-      title: 'Открыть / вернуть мини-окно (MiniScreen)',
+      title,
       contexts: ['page', 'video', 'frame'],
     });
   });
@@ -741,6 +762,8 @@ chrome.runtime.onInstalled.addListener(() => {
   chrome.storage.local.get(DEFAULT_SETTINGS, (existing) => {
     const stored = existing || {};
     const cleaned = {
+      language:
+        stored.language === 'ru' || stored.language === 'en' ? stored.language : detectDefaultLang(),
       windowMode:
         stored.settingsVersion >= 6 && stored.windowMode === 'pip' ? 'pip' : 'multi',
       showHoverButton:
@@ -751,6 +774,7 @@ chrome.runtime.onInstalled.addListener(() => {
       settingsVersion: 6,
     };
     cachedWindowMode = cleaned.windowMode;
+    cachedLanguage = cleaned.language;
     chrome.storage.local.remove(['autoPip', 'autoExitOnReturn'], () => {
       chrome.storage.local.set(cleaned);
     });

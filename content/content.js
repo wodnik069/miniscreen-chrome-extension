@@ -4,13 +4,108 @@
   if (window.__miniScreenContentLoaded) return;
   window.__miniScreenContentLoaded = true;
 
+  function detectDefaultLang() {
+    try {
+      return /^ru/i.test(navigator.language || '') ? 'ru' : 'en';
+    } catch (_) {
+      return 'en';
+    }
+  }
+
   const DEFAULT_SETTINGS = {
-    windowMode: 'multi', // 'multi' (несколько безрамочных мини-окон) | 'pip' (1 окно Chrome PiP)
+    language: detectDefaultLang(), // 'en' | 'ru'
+    windowMode: 'multi', // 'multi' (multiple borderless mini-windows) | 'pip' (single Chrome PiP)
     showHoverButton: true,
     buttonPosition: 'top-center', // 'top-center' | 'top-right' | 'bottom-right'
-    ecoMode: false, // Авто-снижение качества до 480p в мини-окне для экономии ЦП/GPU в играх
+    ecoMode: false, // Auto 480p in mini-windows to save CPU/GPU/RAM
     disabledSites: [],
   };
+
+  const CONTENT_I18N = {
+    en: {
+      miniWindow: 'Mini-window',
+      returnLabel: 'Return',
+      hoverTitle: 'Open video in mini-window (Alt+P)',
+      dismissTitle: 'Hide button until page reload',
+      drag: 'Drag',
+      dragTitle: 'Hold to drag mini-window',
+      reloadTitle: 'Reload video / stream (if stalled or errored)',
+      gearTitle: 'Mini-window settings: audio, quality, size, brightness',
+      returnTitle: 'Return to tab without reloading',
+      closeTitle: 'Close mini-window',
+      resizeTitle: 'Drag to resize mini-window',
+      secSound: 'Audio & Player',
+      playTitle: 'Play / Pause',
+      muteTitle: 'Mute / Unmute',
+      volAria: 'Volume',
+      seekLive: '● Catch up (LIVE)',
+      seekBack: '-10s',
+      seekFwd: '+10s',
+      secQuality: 'Video Quality',
+      loading: 'Loading...',
+      nowPrefix: (v) => `now ${v}`,
+      auto: 'Auto',
+      openNativeMenu: 'Open player quality menu ↗',
+      streamManaged: (v) => `Stream ${v} — controlled by player`,
+      siteManaged: 'Quality is managed by site player',
+      secSize: 'Mini-window Size',
+      secPicture: 'Picture & Brightness',
+      fitContain: 'Fit',
+      fitContainTitle: 'Show full video',
+      fitCover: 'Fill',
+      fitCoverTitle: 'Crop black bars',
+      bright100Title: 'Brightness 100%',
+      bright80Title: 'Dim brightness',
+      bright60Title: 'Night mode for dark games',
+      secOpacity: 'This Window Opacity',
+      gesturePrompt: 'Click to open mini-window',
+    },
+    ru: {
+      miniWindow: 'Мини-окно',
+      returnLabel: 'Вернуть',
+      hoverTitle: 'Открыть видео в мини-окне (Alt+P)',
+      dismissTitle: 'Скрыть кнопку до обновления страницы',
+      drag: 'Перетащить',
+      dragTitle: 'Зажми, чтобы перетащить мини-окно',
+      reloadTitle: 'Перезагрузить видео / стрим (если сбой или завис)',
+      gearTitle: 'Настройки мини-окна: звук, качество, размер, яркость',
+      returnTitle: 'Вернуть во вкладку без перезагрузки',
+      closeTitle: 'Закрыть мини-окно',
+      resizeTitle: 'Потяни, чтобы изменить размер мини-окна',
+      secSound: 'Звук и плеер',
+      playTitle: 'Пауза / Плей',
+      muteTitle: 'Звук вкл / выкл',
+      volAria: 'Громкость',
+      seekLive: '● Догнать эфир (LIVE)',
+      seekBack: '-10с',
+      seekFwd: '+10с',
+      secQuality: 'Качество видео',
+      loading: 'Загрузка...',
+      nowPrefix: (v) => `сейчас ${v}`,
+      auto: 'Авто',
+      openNativeMenu: 'Открыть меню качества плеера ↗',
+      streamManaged: (v) => `Поток ${v} — качество задаётся плеером`,
+      siteManaged: 'Качество управляется плеером сайта',
+      secSize: 'Размер мини-окна',
+      secPicture: 'Картинка и яркость',
+      fitContain: 'Вписать',
+      fitContainTitle: 'Показать целиком',
+      fitCover: 'Заполнить',
+      fitCoverTitle: 'Убрать чёрные полосы',
+      bright100Title: 'Яркость 100%',
+      bright80Title: 'Приглушить яркость',
+      bright60Title: 'Ночной режим для игр',
+      secOpacity: 'Прозрачность этого окна',
+      gesturePrompt: 'Нажмите, чтобы открыть мини-окно',
+    },
+  };
+
+  function ct(key, ...args) {
+    const lang = settings.language === 'ru' ? 'ru' : 'en';
+    const dict = CONTENT_I18N[lang] || CONTENT_I18N.en;
+    const val = key in dict ? dict[key] : CONTENT_I18N.en[key];
+    return typeof val === 'function' ? val(...args) : val || '';
+  }
 
   const MINI_TAG_RE = /^\[MiniScreen(?:\s+#\d+)?\]\s*/i;
   const CINEMA_STYLE_ID = 'miniscreen-cinema-style';
@@ -78,11 +173,64 @@
     return !list.includes(hostname);
   }
 
+  function applyOverlayLanguage() {
+    if (!overlayShadow) return;
+    if (hoverPill) hoverPill.setAttribute('title', ct('hoverTitle'));
+    const dismiss = overlayShadow.querySelector('.ms-dismiss');
+    if (dismiss) dismiss.setAttribute('title', ct('dismissTitle'));
+    const dragH = overlayShadow.querySelector('.ms-drag-handle');
+    if (dragH) {
+      dragH.setAttribute('title', ct('dragTitle'));
+      const sp = dragH.querySelector('span');
+      if (sp) sp.textContent = ct('drag');
+    }
+    const reloadB = overlayShadow.querySelector('.ms-reload-btn');
+    if (reloadB) reloadB.setAttribute('title', ct('reloadTitle'));
+    if (gearBtn) gearBtn.setAttribute('title', ct('gearTitle'));
+    const returnB = overlayShadow.querySelector('.ms-return-btn');
+    if (returnB) returnB.setAttribute('title', ct('returnTitle'));
+    const closeB = overlayShadow.querySelector('.ms-close-btn');
+    if (closeB) closeB.setAttribute('title', ct('closeTitle'));
+    if (resizeGrip) resizeGrip.setAttribute('title', ct('resizeTitle'));
+
+    if (gearPop) {
+      const setTxt = (sel, key) => {
+        const el = gearPop.querySelector(sel);
+        if (el) el.textContent = ct(key);
+      };
+      const setTtl = (sel, key) => {
+        const el = gearPop.querySelector(sel);
+        if (el) el.setAttribute('title', ct(key));
+      };
+      setTxt('[data-i18n="secSound"]', 'secSound');
+      setTtl('[data-gp="play"]', 'playTitle');
+      setTtl('[data-gp="mute"]', 'muteTitle');
+      const vol = gearPop.querySelector('[data-gp="vol"]');
+      if (vol) vol.setAttribute('aria-label', ct('volAria'));
+      setTxt('[data-gp="seek-live"]', 'seekLive');
+      setTxt('[data-gp="seek-back"]', 'seekBack');
+      setTxt('[data-gp="seek-fwd"]', 'seekFwd');
+      setTxt('[data-i18n="secQuality"]', 'secQuality');
+      setTxt('[data-i18n="secSize"]', 'secSize');
+      setTxt('[data-i18n="secPicture"]', 'secPicture');
+      setTxt('[data-fit="contain"]', 'fitContain');
+      setTtl('[data-fit="contain"]', 'fitContainTitle');
+      setTxt('[data-fit="cover"]', 'fitCover');
+      setTtl('[data-fit="cover"]', 'fitCoverTitle');
+      setTtl('[data-bright="100"]', 'bright100Title');
+      setTtl('[data-bright="80"]', 'bright80Title');
+      setTtl('[data-bright="60"]', 'bright60Title');
+      setTxt('[data-i18n="secOpacity"]', 'secOpacity');
+      if (isGearOpen) refreshMiniGear();
+    }
+  }
+
   function applySettings() {
     siteDisabled = !isSiteEnabled();
     if ((!settings.showHoverButton || siteDisabled) && !inMiniWindow) {
       hideHoverButton(true);
     }
+    applyOverlayLanguage();
     updateHoverButtonLabel();
   }
 
@@ -1620,21 +1768,21 @@
     gearPop.innerHTML = `
       <div class="ms-gp-sec first">
         <div class="ms-gp-head">
-          <span>Звук и плеер</span>
+          <span data-i18n="secSound"></span>
           <span class="ms-gp-badge" data-gp="res"></span>
         </div>
         <div class="ms-gp-row">
-          <button type="button" class="ms-gp-btn icon-only" data-gp="play" title="Пауза / Плей">⏸</button>
-          <button type="button" class="ms-gp-btn icon-only" data-gp="mute" title="Звук вкл / выкл">🔊</button>
-          <input type="range" class="ms-gp-vol" data-gp="vol" min="0" max="100" value="100" aria-label="Громкость" />
+          <button type="button" class="ms-gp-btn icon-only" data-gp="play">⏸</button>
+          <button type="button" class="ms-gp-btn icon-only" data-gp="mute">🔊</button>
+          <input type="range" class="ms-gp-vol" data-gp="vol" min="0" max="100" value="100" />
           <span class="ms-gp-vol-val" data-gp="vol-val">100%</span>
         </div>
         <div class="ms-gp-row ms-gp-hidden" data-gp="live-row">
-          <button type="button" class="ms-gp-btn live-btn flex1" data-gp="seek-live">● Догнать эфир (LIVE)</button>
+          <button type="button" class="ms-gp-btn live-btn flex1" data-gp="seek-live"></button>
         </div>
         <div class="ms-gp-row ms-gp-hidden" data-gp="vod-row">
-          <button type="button" class="ms-gp-btn" data-gp="seek-back">-10с</button>
-          <button type="button" class="ms-gp-btn" data-gp="seek-fwd">+10с</button>
+          <button type="button" class="ms-gp-btn" data-gp="seek-back"></button>
+          <button type="button" class="ms-gp-btn" data-gp="seek-fwd"></button>
           <button type="button" class="ms-gp-btn flex1" data-rate="1">1×</button>
           <button type="button" class="ms-gp-btn flex1" data-rate="1.25">1.25×</button>
           <button type="button" class="ms-gp-btn flex1" data-rate="1.5">1.5×</button>
@@ -1644,16 +1792,16 @@
 
       <div class="ms-gp-sec">
         <div class="ms-gp-head">
-          <span>Качество видео</span>
+          <span data-i18n="secQuality"></span>
           <span class="ms-gp-badge" data-gp="q-active"></span>
         </div>
         <div class="ms-gp-chips" data-gp="q-list">
-          <span class="ms-gp-note">Загрузка...</span>
+          <span class="ms-gp-note">...</span>
         </div>
       </div>
 
       <div class="ms-gp-sec">
-        <div class="ms-gp-head"><span>Размер мини-окна</span></div>
+        <div class="ms-gp-head"><span data-i18n="secSize"></span></div>
         <div class="ms-gp-row">
           <button type="button" class="ms-gp-btn flex1" data-size="360x202">S (360)</button>
           <button type="button" class="ms-gp-btn flex1" data-size="480x270">M (480)</button>
@@ -1662,18 +1810,18 @@
       </div>
 
       <div class="ms-gp-sec">
-        <div class="ms-gp-head"><span>Картинка и яркость</span></div>
+        <div class="ms-gp-head"><span data-i18n="secPicture"></span></div>
         <div class="ms-gp-row">
-          <button type="button" class="ms-gp-btn flex1 active" data-fit="contain" title="Показать целиком">Вписать</button>
-          <button type="button" class="ms-gp-btn flex1" data-fit="cover" title="Убрать чёрные полосы">Заполнить</button>
-          <button type="button" class="ms-gp-btn active" data-bright="100" title="Яркость 100%">☀100</button>
-          <button type="button" class="ms-gp-btn" data-bright="80" title="Приглушить яркость">80</button>
-          <button type="button" class="ms-gp-btn" data-bright="60" title="Ночной режим для игр">60</button>
+          <button type="button" class="ms-gp-btn flex1 active" data-fit="contain"></button>
+          <button type="button" class="ms-gp-btn flex1" data-fit="cover"></button>
+          <button type="button" class="ms-gp-btn active" data-bright="100">☀100</button>
+          <button type="button" class="ms-gp-btn" data-bright="80">80</button>
+          <button type="button" class="ms-gp-btn" data-bright="60">60</button>
         </div>
       </div>
 
       <div class="ms-gp-sec">
-        <div class="ms-gp-head"><span>Прозрачность этого окна</span></div>
+        <div class="ms-gp-head"><span data-i18n="secOpacity"></span></div>
         <div class="ms-gp-row">
           <button type="button" class="ms-gp-btn flex1 active" data-op="100">100%</button>
           <button type="button" class="ms-gp-btn flex1" data-op="85">85%</button>
@@ -1700,6 +1848,7 @@
     overlayShadow.appendChild(gearPop);
     overlayShadow.appendChild(resizeGrip);
     (document.documentElement || document.body).appendChild(overlayHost);
+    applyOverlayLanguage();
 
     // Wire borderless mini-window HUD events
     const wakeMiniHud = (e) => {
@@ -1995,7 +2144,7 @@
 
     const actual = (quality && quality.actualLabel) || '';
     if (resBadge) resBadge.textContent = actual;
-    if (qActive) qActive.textContent = actual ? `сейчас ${actual}` : '';
+    if (qActive) qActive.textContent = actual ? ct('nowPrefix', actual) : '';
 
     list.innerHTML = '';
     if (quality && quality.supported && Array.isArray(quality.levels) && quality.levels.length > 0) {
@@ -2003,7 +2152,7 @@
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'ms-gp-btn' + (quality.current === lvl.id ? ' active' : '');
-        btn.textContent = lvl.label;
+        btn.textContent = lvl.id === 'auto' ? ct('auto') : lvl.label;
         btn.dataset.quality = lvl.id;
         btn.addEventListener('click', (e) => {
           e.stopPropagation();
@@ -2018,7 +2167,7 @@
       const openBtn = document.createElement('button');
       openBtn.type = 'button';
       openBtn.className = 'ms-gp-btn flex1';
-      openBtn.textContent = 'Открыть меню качества плеера ↗';
+      openBtn.textContent = ct('openNativeMenu');
       openBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         openNativeSiteMenu();
@@ -2027,9 +2176,7 @@
     } else {
       const note = document.createElement('span');
       note.className = 'ms-gp-note';
-      note.textContent = actual
-        ? `Поток ${actual} — качество задаётся плеером`
-        : 'Качество управляется плеером сайта';
+      note.textContent = actual ? ct('streamManaged', actual) : ct('siteManaged');
       list.appendChild(note);
     }
   }
@@ -2183,12 +2330,12 @@
 
     if (isInPip) {
       hoverPill.classList.add('active-mini');
-      hoverLabel.textContent = 'Вернуть';
+      hoverLabel.textContent = ct('returnLabel');
       hoverIconEnter.style.display = 'none';
       hoverIconExit.style.display = 'block';
     } else {
       hoverPill.classList.remove('active-mini');
-      hoverLabel.textContent = 'Мини-окно';
+      hoverLabel.textContent = ct('miniWindow');
       hoverIconEnter.style.display = 'block';
       hoverIconExit.style.display = 'none';
     }
@@ -2397,7 +2544,7 @@
         <rect x="2" y="4" width="20" height="15" rx="2.5"></rect>
         <rect x="12" y="10.5" width="8" height="6" rx="1.4" fill="currentColor" stroke="none"></rect>
       </svg>
-      <span>Нажмите, чтобы открыть мини-окно</span>
+      <span>${ct('gesturePrompt')}</span>
     `;
 
     gestureOverlay.addEventListener('click', (e) => {

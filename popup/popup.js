@@ -1,24 +1,239 @@
 'use strict';
 
-const EXPECTED_WORKER_VERSION = '3.7.0';
+const EXPECTED_WORKER_VERSION = '3.8.0';
+
+function detectDefaultLang() {
+  try {
+    const lang = (navigator.language || 'en').toLowerCase();
+    return lang.startsWith('ru') ? 'ru' : 'en';
+  } catch (_) {
+    return 'en';
+  }
+}
 
 const DEFAULT_SETTINGS = {
-  windowMode: 'multi', // 'multi' (несколько безрамочных мини-окон) | 'pip' (1 окно Chrome PiP)
+  language: detectDefaultLang(), // 'en' | 'ru'
+  windowMode: 'multi', // 'multi' (multiple borderless mini-windows) | 'pip' (single Chrome PiP)
   showHoverButton: true,
   buttonPosition: 'top-center',
   ecoMode: false,
   disabledSites: [],
 };
 
+const I18N = {
+  en: {
+    pageTitle: 'MiniScreen — Floating Mini-Windows',
+    statusSearching: 'Searching for video...',
+    statusReady: 'Ready',
+    statusOneActive: 'Mini-window active',
+    statusManyActive: (n) => `Active windows: ${n}`,
+    statusFoundVideos: (n) => `Videos found: ${n}`,
+    shortcutsTitle: 'Configure keyboard shortcuts (Alt+P / Alt+M)',
+    updateAvailable: 'Update available',
+    reloadForVersion: `Reload extension for v${EXPECTED_WORKER_VERSION}`,
+    reloadBtn: 'Reload',
+    activeMiniWindows: 'Active mini-windows',
+    openSimultaneously: (n) => `Open simultaneously: ${n}`,
+    oneWindow: '1 window',
+    returnAll: 'Return all',
+    closeBtn: 'Close',
+    noVideoTitle: 'No video found on this tab',
+    noVideoSub: 'Open a stream on Twitch, Kick, a video on YouTube, or pick a tab below.',
+    inMiniWindowTag: 'IN MINI-WINDOW',
+    loading: 'Loading...',
+    openMiniBtn: 'Open in mini-window',
+    returnToTabBtn: 'Return to tab',
+    closeMiniBtn: 'Close mini-window',
+    playPauseTitle: 'Play / Pause',
+    seekBackTitle: 'Back 10 sec',
+    seekFwdTitle: 'Forward 10 sec',
+    muteTitle: 'Mute / Unmute (Alt+M)',
+    unmuteTitle: 'Unmute',
+    muteOnlyTitle: 'Mute',
+    speedLabel: 'Speed',
+    otherTabsTitle: 'Other video tabs',
+    multiTabsTitle: 'Video tabs (open multiple)',
+    playingState: 'playing',
+    pausedState: 'paused',
+    returnShort: 'Return',
+    miniBtnShort: 'Mini-window',
+    addMiniBtnShort: '+ Mini-window',
+    videoFallback: 'Video',
+    helperSectionTitle: 'Always On Top & Games (Windows)',
+    helperChecking: 'Checking...',
+    helperOffline: 'Not running',
+    helperOnline: 'Active',
+    helperOnlineCount: (n) => `Active • ${n}`,
+    helperOfflineHtml:
+      'Run <code>windows-helper\\Start_AlwaysOnTop.bat</code> — removes Chrome\'s frame from all mini-windows (0 px borderless) and keeps them above apps and games.',
+    helperRetryBtn: 'Check connection',
+    hlpTopmostTitle: 'Keep all windows on top',
+    hlpTopmostSub: 'Above browser tabs, apps, and games',
+    hlpDwmTitle: 'Enhanced DWM Overlay',
+    hlpDwmSub: 'GPU mirror over DX12 / borderless games (Ctrl+Alt+O)',
+    hlpClickTitle: 'Click-through gaming mode',
+    hlpClickSub: 'Mouse clicks pass through to games (Ctrl+Alt+L)',
+    opacityLabel: 'Opacity',
+    hlpAutostartTitle: 'Start with Windows',
+    hlpAutostartSub: 'Always ready in the tray automatically',
+    hlpPinNowBtn: 'Raise all windows on top now (Ctrl+Alt+T)',
+    settingsSectionTitle: 'Settings',
+    windowModeTitle: 'Window mode',
+    modeMultiBtn: 'Multiple mini-windows',
+    modePipBtn: 'Single window (PiP)',
+    modeHintPip: 'Standard Chrome PiP — 1 mini-window only, works without helper',
+    modeHintMulti: 'Opens 2, 3 or more borderless mini-windows simultaneously',
+    ecoTitle: 'Eco Mode (CPU & RAM)',
+    ecoSub: 'Auto 480p in mini-windows (3–5× less GPU/RAM)',
+    freeRamBtn: 'Free RAM of background tabs',
+    freeRamBusy: 'Freeing RAM...',
+    freeRamError: 'Failed to free RAM',
+    freeRamFreed: (n) => `Freed RAM on ${n} background tabs + trimmed helper memory!`,
+    freeRamHelperOnly: 'Helper memory trimmed (no idle background tabs to discard)',
+    hoverBtnTitle: 'Hover button over video',
+    hoverBtnSub: 'Appears when hovering over any video player',
+    posLabel: 'Button position',
+    posTop: 'Top',
+    posRight: 'Right',
+    posBottom: 'Bottom',
+    siteDisableTitle: (host) => `Disable button on ${host}`,
+    siteDisableSub: 'Hide the video hover button for this domain',
+    tipsSummary: 'How to open multiple windows & watch over games',
+    tipsHtml: `
+      <li><strong>Multiple mini-windows at once:</strong> click <b>"+ Mini-window"</b> on any Twitch, Kick, or YouTube tabs — each video opens in a clean borderless mini-window.</li>
+      <li><strong>In-window controls:</strong> hover the top edge of any mini-window for <b>"⠿ Drag"</b>, reload <b>↻</b>, mini gear <b>⚙</b> (volume, quality, S/M/L size, fit, brightness, and per-window opacity), return <b>↩</b>, and close <b>×</b>.</li>
+      <li><strong>Over games:</strong> <code>Ctrl+Alt+O</code> — enhanced DWM overlay for DX12 / borderless games, <code>Ctrl+Alt+L</code> — click-through mode, <code>Ctrl+Alt+T</code> — raise all mini-windows on top.</li>
+    `,
+    fbReturnErr: 'Failed to return tab',
+    fbReturned: 'Tab returned',
+    fbClosed: 'Mini-window closed',
+    fbOpened: 'Mini-window opened!',
+    fbOpenedNoHelper: 'Mini-window opened! Run Start_AlwaysOnTop.bat to remove Chrome\'s frame.',
+    fbReloadNeeded: 'Click "Reload" at the top to apply the new version!',
+    fbOpenErr: 'Failed to open mini-window',
+    fbClickOnVideo: 'Click the "Mini-window" button directly on the video player.',
+    fbNoVideoAccess: 'Could not access the video on this tab.',
+    fbAllReturned: 'All mini-windows closed / returned',
+    fbRaisedAll: 'All mini-windows raised on top!',
+  },
+  ru: {
+    pageTitle: 'MiniScreen — Плавающие мини-окна',
+    statusSearching: 'Поиск видео...',
+    statusReady: 'Готов к работе',
+    statusOneActive: 'Мини-окно активно',
+    statusManyActive: (n) => `Активно окон: ${n}`,
+    statusFoundVideos: (n) => `Найдено видео: ${n}`,
+    shortcutsTitle: 'Настроить горячие клавиши (Alt+P / Alt+M)',
+    updateAvailable: 'Доступно обновление',
+    reloadForVersion: `Перезагрузи расширение для v${EXPECTED_WORKER_VERSION}`,
+    reloadBtn: 'Обновить',
+    activeMiniWindows: 'Активные мини-окна',
+    openSimultaneously: (n) => `Открыто одновременно: ${n}`,
+    oneWindow: '1 окно',
+    returnAll: 'Вернуть все',
+    closeBtn: 'Закрыть',
+    noVideoTitle: 'На этой вкладке видео не найдено',
+    noVideoSub: 'Открой стрим на Twitch, Kick, видео на YouTube или выбери вкладку ниже.',
+    inMiniWindowTag: 'В МИНИ-ОКНЕ',
+    loading: 'Загрузка...',
+    openMiniBtn: 'Открыть в мини-окне',
+    returnToTabBtn: 'Вернуть во вкладку',
+    closeMiniBtn: 'Закрыть мини-окно',
+    playPauseTitle: 'Пауза / Воспроизведение',
+    seekBackTitle: 'Назад на 10 сек',
+    seekFwdTitle: 'Вперёд на 10 сек',
+    muteTitle: 'Звук вкл / выкл (Alt+M)',
+    unmuteTitle: 'Включить звук',
+    muteOnlyTitle: 'Выключить звук',
+    speedLabel: 'Скорость',
+    otherTabsTitle: 'Другие вкладки с видео',
+    multiTabsTitle: 'Вкладки с видео (можно несколько)',
+    playingState: 'играет',
+    pausedState: 'пауза',
+    returnShort: 'Вернуть',
+    miniBtnShort: 'Мини-окно',
+    addMiniBtnShort: '+ Мини-окно',
+    videoFallback: 'Видео',
+    helperSectionTitle: 'Поверх окон и игр (Windows)',
+    helperChecking: 'Проверка...',
+    helperOffline: 'Не запущен',
+    helperOnline: 'Активен',
+    helperOnlineCount: (n) => `Активен • окон: ${n}`,
+    helperOfflineHtml:
+      'Запусти <code>windows-helper\\Start_AlwaysOnTop.bat</code> — он убирает рамку Chrome у всех мини-окон (делает их безрамочными) и держит их поверх программ и игр.',
+    helperRetryBtn: 'Проверить подключение',
+    hlpTopmostTitle: 'Удерживать все окна поверх',
+    hlpTopmostSub: 'Поверх вкладок, программ и игр',
+    hlpDwmTitle: 'Усиленный DWM-оверлей',
+    hlpDwmSub: 'Зеркало поверх DX12 / игр без рамок (Ctrl+Alt+O)',
+    hlpClickTitle: 'Сквозной клик в играх',
+    hlpClickSub: 'Клики проходят в игру (Ctrl+Alt+L)',
+    opacityLabel: 'Прозрачность',
+    hlpAutostartTitle: 'Автозапуск с Windows',
+    hlpAutostartSub: 'Всегда готов в трее без ручного запуска',
+    hlpPinNowBtn: 'Поднять все окна поверх сейчас (Ctrl+Alt+T)',
+    settingsSectionTitle: 'Настройки',
+    windowModeTitle: 'Режим открытия',
+    modeMultiBtn: 'Несколько мини-окон',
+    modePipBtn: '1 окно (PiP)',
+    modeHintPip: 'Стандартный режим Chrome — только 1 мини-окно, работает без помощника',
+    modeHintMulti: 'Открывает 2, 3 и больше чистых мини-окон без рамки браузера одновременно',
+    ecoTitle: 'Эко-режим (ЦП и ОЗУ)',
+    ecoSub: 'Авто 480p в мини-окнах (в 3–5× меньше GPU/ОЗУ)',
+    freeRamBtn: 'Освободить ОЗУ фоновых вкладок',
+    freeRamBusy: 'Очистка ОЗУ...',
+    freeRamError: 'Не удалось очистить ОЗУ',
+    freeRamFreed: (n) => `Освобождена ОЗУ у ${n} фоновых вкладок + сжата память помощника!`,
+    freeRamHelperOnly: 'Память помощника сжата (лишних фоновых вкладок нет)',
+    hoverBtnTitle: 'Кнопка поверх плеера',
+    hoverBtnSub: 'Появляется при наведении мыши на видео',
+    posLabel: 'Позиция кнопки',
+    posTop: 'Сверху',
+    posRight: 'Справа',
+    posBottom: 'Внизу',
+    siteDisableTitle: (host) => `Отключить кнопку на ${host}`,
+    siteDisableSub: 'Скрыть кнопку поверх видео для домена',
+    tipsSummary: 'Как открыть несколько окон и смотреть поверх игр',
+    tipsHtml: `
+      <li><strong>Несколько мини-окон сразу:</strong> нажимай <b>«+ Мини-окно»</b> на любых вкладках Twitch, Kick или YouTube — каждое видео откроется в чистом мини-окне без рамки браузера.</li>
+      <li><strong>Управление мини-окном:</strong> наведи мышь на верх мини-окна — появится панель <b>«⠿ Перетащить»</b>, перезагрузка <b>↻</b>, шестерёнка <b>⚙</b> (звук, качество, размер S/M/L, масштаб, яркость и прозрачность этого окна), кнопка <b>↩</b> (вернуть во вкладку) и <b>×</b> (закрыть).</li>
+      <li><strong>Поверх игр:</strong> <code>Ctrl+Alt+O</code> — усиленный DWM-оверлей для DX12 / игр без рамок, <code>Ctrl+Alt+L</code> — сквозной клик, <code>Ctrl+Alt+T</code> — поднять все мини-окна поверх.</li>
+    `,
+    fbReturnErr: 'Не удалось вернуть вкладку',
+    fbReturned: 'Вкладка возвращена обратно',
+    fbClosed: 'Мини-окно закрыто',
+    fbOpened: 'Мини-окно открыто!',
+    fbOpenedNoHelper: 'Мини-окно открыто! Запусти Start_AlwaysOnTop.bat, чтобы убрать рамку Chrome.',
+    fbReloadNeeded: 'Нажми «Обновить» сверху, чтобы применить новую версию!',
+    fbOpenErr: 'Не удалось открыть мини-окно',
+    fbClickOnVideo: 'Нажми кнопку «Мини-окно» поверх самого видео.',
+    fbNoVideoAccess: 'Не удалось получить доступ к видео на этой вкладке.',
+    fbAllReturned: 'Все мини-окна закрыты / возвращены',
+    fbRaisedAll: 'Все мини-окна подняты поверх!',
+  },
+};
+
 let settings = { ...DEFAULT_SETTINGS };
 let popupState = null;
+let lastHelperStatus = null;
 let heroTarget = null;
 let feedbackTimer = null;
 let lastHelperOnline = false;
 
+function getLang() {
+  return settings.language === 'ru' ? 'ru' : 'en';
+}
+
+function t(key, ...args) {
+  const dict = I18N[getLang()] || I18N.en;
+  const val = key in dict ? dict[key] : I18N.en[key];
+  return typeof val === 'function' ? val(...args) : val || '';
+}
+
 const els = {
   statusBadge: document.getElementById('status-badge'),
   statusText: document.getElementById('status-text'),
+  langBtns: Array.from(document.querySelectorAll('.lang-btn')),
   shortcutsBtn: document.getElementById('shortcuts-btn'),
   reloadExtBanner: document.getElementById('reload-ext-banner'),
   reloadExtBtn: document.getElementById('reload-ext-btn'),
@@ -62,6 +277,7 @@ const els = {
   optSiteDisabled: document.getElementById('opt-site-disabled'),
   helperPill: document.getElementById('helper-pill'),
   helperOffline: document.getElementById('helper-offline'),
+  helperOfflineNote: document.getElementById('helper-offline-note'),
   helperOnline: document.getElementById('helper-online'),
   helperRetryBtn: document.getElementById('helper-retry-btn'),
   hlpTopmost: document.getElementById('hlp-topmost'),
@@ -70,7 +286,33 @@ const els = {
   hlpAutostart: document.getElementById('hlp-autostart'),
   hlpPinNow: document.getElementById('hlp-pin-now'),
   opBtns: Array.from(document.querySelectorAll('.op-btn')),
+  tipsList: document.getElementById('tips-list'),
 };
+
+function applyLanguageUI() {
+  const lang = getLang();
+  document.documentElement.lang = lang;
+  document.title = t('pageTitle');
+
+  for (const btn of els.langBtns) {
+    btn.classList.toggle('active', btn.dataset.lang === lang);
+  }
+
+  for (const el of document.querySelectorAll('[data-i18n]')) {
+    const key = el.getAttribute('data-i18n');
+    const text = t(key);
+    if (text) el.textContent = text;
+  }
+
+  for (const el of document.querySelectorAll('[data-i18n-title]')) {
+    const key = el.getAttribute('data-i18n-title');
+    const text = t(key);
+    if (text) el.setAttribute('title', text);
+  }
+
+  if (els.helperOfflineNote) els.helperOfflineNote.innerHTML = t('helperOfflineHtml');
+  if (els.tipsList) els.tipsList.innerHTML = t('tipsHtml');
+}
 
 // Self-contained synchronous native PiP toggle injected directly on click (preserves user activation!)
 function injectedToggleNativePiPFromPopup() {
@@ -128,9 +370,9 @@ function getPlatformMeta(host) {
   if (h.endsWith('twitch.tv')) return { name: 'Twitch', cls: 'twitch' };
   if (h.endsWith('kick.com')) return { name: 'Kick', cls: 'kick' };
   if (h.endsWith('youtube.com') || h.endsWith('youtu.be')) return { name: 'YouTube', cls: 'youtube' };
-  if (h.endsWith('vk.com') || h.endsWith('vkvideo.ru')) return { name: 'VK Видео', cls: '' };
+  if (h.endsWith('vk.com') || h.endsWith('vkvideo.ru')) return { name: 'VK Video', cls: '' };
   if (h.endsWith('rutube.ru')) return { name: 'Rutube', cls: '' };
-  return { name: h || 'Видео', cls: '' };
+  return { name: h || t('videoFallback'), cls: '' };
 }
 
 function getScreenHint() {
@@ -161,18 +403,18 @@ function renderHero(entry) {
   els.platformTag.className = `platform-tag ${plat.cls}`.trim();
   els.liveTag.classList.toggle('hidden', !m.isLive);
   els.pipTag.classList.toggle('hidden', !isActive);
-  els.pipTag.textContent = 'В МИНИ-ОКНЕ';
+  els.pipTag.textContent = t('inMiniWindowTag');
 
   els.videoTitle.textContent = entry.title || plat.name;
   els.videoTitle.title = entry.title || '';
 
   els.primaryPipBtn.classList.toggle('is-active', isActive);
   if (entry.inMiniWindow) {
-    els.primaryPipLabel.textContent = 'Вернуть во вкладку';
+    els.primaryPipLabel.textContent = t('returnToTabBtn');
   } else if (entry.inPiP) {
-    els.primaryPipLabel.textContent = 'Закрыть мини-окно';
+    els.primaryPipLabel.textContent = t('closeMiniBtn');
   } else {
-    els.primaryPipLabel.textContent = 'Открыть в мини-окне';
+    els.primaryPipLabel.textContent = t('openMiniBtn');
   }
 
   els.iconPlay.classList.toggle('hidden', Boolean(m.playing));
@@ -206,9 +448,7 @@ function renderOtherTabs(state) {
 
   els.tabsSection.classList.remove('hidden');
   els.tabsSectionTitle.textContent =
-    settings.windowMode === 'pip'
-      ? 'Другие вкладки с видео'
-      : 'Вкладки с видео (можно несколько)';
+    settings.windowMode === 'pip' ? t('otherTabsTitle') : t('multiTabsTitle');
   els.tabsCount.textContent = String(others.length);
   els.tabsList.innerHTML = '';
 
@@ -235,8 +475,10 @@ function renderOtherTabs(state) {
     const host = document.createElement('div');
     host.className = 'tab-host';
     const plat = getPlatformMeta(item.host);
-    const stateLabel = item.inMiniWindow || item.inPiP ? ' • В МИНИ-ОКНЕ' : '';
-    host.textContent = `${plat.name}${stateLabel}${item.media.isLive ? ' • LIVE' : ''}${item.media.playing ? ' • играет' : ' • пауза'}`;
+    const stateLabel = item.inMiniWindow || item.inPiP ? ` • ${t('inMiniWindowTag')}` : '';
+    host.textContent = `${plat.name}${stateLabel}${item.media.isLive ? ' • LIVE' : ''} • ${
+      item.media.playing ? t('playingState') : t('pausedState')
+    }`;
 
     info.appendChild(name);
     info.appendChild(host);
@@ -248,7 +490,7 @@ function renderOtherTabs(state) {
     const muteBtn = document.createElement('button');
     muteBtn.type = 'button';
     muteBtn.className = 'mini-btn mini-icon-btn';
-    muteBtn.title = item.media.muted ? 'Включить звук' : 'Выключить звук';
+    muteBtn.title = item.media.muted ? t('unmuteTitle') : t('muteOnlyTitle');
     muteBtn.innerHTML = item.media.muted
       ? '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><line x1="23" y1="9" x2="17" y2="15"></line><line x1="17" y1="9" x2="23" y2="15"></line></svg>'
       : '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path></svg>';
@@ -261,12 +503,12 @@ function renderOtherTabs(state) {
     toggleBtn.type = 'button';
     toggleBtn.className = isItemActive ? 'mini-btn danger-btn' : 'mini-btn accent';
     toggleBtn.textContent = item.inMiniWindow
-      ? 'Вернуть'
+      ? t('returnShort')
       : item.inPiP
-      ? 'Закрыть'
+      ? t('closeBtn')
       : settings.windowMode === 'pip'
-      ? 'Мини-окно'
-      : '+ Мини-окно';
+      ? t('miniBtnShort')
+      : t('addMiniBtnShort');
     toggleBtn.addEventListener('click', () => {
       triggerActionOnTarget(item, true);
     });
@@ -286,9 +528,8 @@ function renderHeaderStatus(state) {
   if (total > 0) {
     els.statusBadge.classList.add('active');
     els.statusText.textContent =
-      total === 1 ? 'Мини-окно активно' : `Активно окон: ${total}`;
+      total === 1 ? t('statusOneActive') : t('statusManyActive', total);
 
-    // Show summary banner whenever multiple windows exist OR active PiP/window belongs to another tab
     const showBanner =
       total > 1 ||
       (hasPip && heroTarget && state.activePip.tabId !== heroTarget.tabId) ||
@@ -297,33 +538,32 @@ function renderHeaderStatus(state) {
     if (showBanner) {
       els.miniSummaryText.textContent =
         total > 1
-          ? `Открыто одновременно: ${total}`
-          : (hasPip ? state.activePip.title : state.activeMiniWindows[0].title) || '1 окно';
-      els.returnAllBtn.textContent = miniCount > 0 ? 'Вернуть все' : 'Закрыть';
+          ? t('openSimultaneously', total)
+          : (hasPip ? state.activePip.title : state.activeMiniWindows[0].title) || t('oneWindow');
+      els.returnAllBtn.textContent = miniCount > 0 ? t('returnAll') : t('closeBtn');
       els.miniSummaryBanner.classList.remove('hidden');
     } else {
       els.miniSummaryBanner.classList.add('hidden');
     }
   } else if (state && state.mediaTabs && state.mediaTabs.length > 0) {
     els.statusBadge.classList.remove('active');
-    els.statusText.textContent = `Найдено видео: ${state.mediaTabs.length}`;
+    els.statusText.textContent = t('statusFoundVideos', state.mediaTabs.length);
     els.miniSummaryBanner.classList.add('hidden');
   } else {
     els.statusBadge.classList.remove('active');
-    els.statusText.textContent = 'Готов к работе';
+    els.statusText.textContent = t('statusReady');
     els.miniSummaryBanner.classList.add('hidden');
   }
 }
 
 function renderSettingsUI() {
+  applyLanguageUI();
+
   const mode = settings.windowMode === 'pip' ? 'pip' : 'multi';
   for (const btn of els.modeBtns) {
     btn.classList.toggle('active', btn.dataset.mode === mode);
   }
-  els.modeHint.textContent =
-    mode === 'pip'
-      ? 'Стандартный режим Chrome — только 1 мини-окно, работает без помощника'
-      : 'Открывает 2, 3 и больше чистых мини-окон без рамки браузера одновременно';
+  els.modeHint.textContent = mode === 'pip' ? t('modeHintPip') : t('modeHintMulti');
 
   els.optEco.checked = Boolean(settings.ecoMode);
   els.optHoverBtn.checked = Boolean(settings.showHoverButton);
@@ -336,7 +576,7 @@ function renderSettingsUI() {
   const host = popupState && popupState.activeTab && popupState.activeTab.host;
   if (host) {
     els.siteDisableRow.classList.remove('hidden');
-    els.siteDisableTitle.textContent = `Отключить кнопку на ${host}`;
+    els.siteDisableTitle.textContent = t('siteDisableTitle', host);
     const list = Array.isArray(settings.disabledSites) ? settings.disabledSites : [];
     els.optSiteDisabled.checked = list.includes(host);
   } else {
@@ -350,26 +590,27 @@ function saveSettings(patch) {
   renderSettingsUI();
   if (popupState) {
     renderHero(heroTarget);
+    renderHeaderStatus(popupState);
     renderOtherTabs(popupState);
+  }
+  if (lastHelperStatus) {
+    renderHelperUI(lastHelperStatus);
   }
 }
 
-// Unified trigger supporting BOTH Native Borderless PiP ('pip') and Multi-Window ('multi')!
-// CRITICAL: For 'pip' mode, executeScript runs SYNCHRONOUSLY on the click tick (zero await before).
 function triggerActionOnTarget(entry, fromList = false) {
   if (!entry || !entry.tabId) return;
 
-  // 1) Closing/returning an already-active window works identically regardless of current mode
   if (entry.inMiniWindow) {
     chrome.runtime.sendMessage(
       { type: 'RETURN_MINI_WINDOW', tabId: entry.tabId, focusReturned: !fromList },
       (res) => {
         const runtimeErr = chrome.runtime.lastError && chrome.runtime.lastError.message;
         if (runtimeErr || !res || !res.ok) {
-          showFeedback((res && res.message) || runtimeErr || 'Не удалось вернуть вкладку', true);
+          showFeedback((res && res.message) || runtimeErr || t('fbReturnErr'), true);
           return;
         }
-        showFeedback('Вкладка возвращена обратно');
+        showFeedback(t('fbReturned'));
         refreshPopupState();
         setTimeout(refreshHelperStatus, 240);
       }
@@ -379,14 +620,13 @@ function triggerActionOnTarget(entry, fromList = false) {
 
   if (entry.inPiP) {
     chrome.runtime.sendMessage({ type: 'EXIT_ALL_PIP' }, () => {
-      showFeedback('Мини-окно закрыто');
+      showFeedback(t('fbClosed'));
       refreshPopupState();
       setTimeout(refreshHelperStatus, 240);
     });
     return;
   }
 
-  // 2) Opening in Borderless Multi-Mini-Window mode ('multi', default!)
   if (settings.windowMode !== 'pip') {
     chrome.runtime.sendMessage(
       {
@@ -401,17 +641,13 @@ function triggerActionOnTarget(entry, fromList = false) {
         if (runtimeErr || !res || !res.ok) {
           if (!res && popupState && popupState.workerVersion !== EXPECTED_WORKER_VERSION) {
             els.reloadExtBanner.classList.remove('hidden');
-            showFeedback('Нажми «Обновить» сверху, чтобы применить новую версию!', true);
+            showFeedback(t('fbReloadNeeded'), true);
             return;
           }
-          showFeedback((res && res.message) || runtimeErr || 'Не удалось открыть мини-окно', true);
+          showFeedback((res && res.message) || runtimeErr || t('fbOpenErr'), true);
           return;
         }
-        showFeedback(
-          lastHelperOnline
-            ? 'Мини-окно открыто!'
-            : 'Мини-окно открыто! Запусти Запустить_Поверх_Игр.bat, чтобы убрать рамку Chrome.'
-        );
+        showFeedback(lastHelperOnline ? t('fbOpened') : t('fbOpenedNoHelper'));
         refreshPopupState();
         setTimeout(refreshHelperStatus, 260);
       }
@@ -419,7 +655,6 @@ function triggerActionOnTarget(entry, fromList = false) {
     return;
   }
 
-  // 3) Opening in Native Borderless PiP mode ('pip', default!) — ZERO await before executeScript!
   if (popupState && popupState.activePip && popupState.activePip.tabId !== entry.tabId) {
     chrome.runtime.sendMessage({ type: 'EXIT_OTHER_TABS_PIP', keepTabId: entry.tabId });
   }
@@ -440,7 +675,7 @@ function triggerActionOnTarget(entry, fromList = false) {
     .then((results) => {
       const res = results && results.find((r) => r && r.result)?.result;
       if (res && res.ok) {
-        showFeedback(res.action === 'exited' ? 'Мини-окно закрыто' : 'Мини-окно открыто!');
+        showFeedback(res.action === 'exited' ? t('fbClosed') : t('fbOpened'));
         refreshPopupState();
         setTimeout(refreshHelperStatus, 220);
         return;
@@ -459,10 +694,7 @@ function triggerActionOnTarget(entry, fromList = false) {
       } else if (res && (res.promptShown || res.reason === 'NotAllowedError')) {
         window.close();
       } else {
-        showFeedback(
-          (res && res.message) || 'Нажми кнопку «Мини-окно» поверх самого видео.',
-          true
-        );
+        showFeedback((res && res.message) || t('fbClickOnVideo'), true);
       }
     })
     .catch(() => {
@@ -477,7 +709,7 @@ function triggerActionOnTarget(entry, fromList = false) {
           () => window.close()
         );
       } else {
-        showFeedback('Не удалось получить доступ к видео на этой вкладке.', true);
+        showFeedback(t('fbNoVideoAccess'), true);
       }
     });
 }
@@ -531,9 +763,10 @@ function refreshPopupState() {
 }
 
 function renderHelperUI(status) {
+  lastHelperStatus = status || { online: false };
   if (!status || !status.online) {
     lastHelperOnline = false;
-    els.helperPill.textContent = 'Не запущен';
+    els.helperPill.textContent = t('helperOffline');
     els.helperPill.className = 'helper-pill offline';
     els.helperOffline.classList.remove('hidden');
     els.helperOnline.classList.add('hidden');
@@ -542,7 +775,7 @@ function renderHelperUI(status) {
 
   lastHelperOnline = true;
   const count = Number(status.windowCount || (status.pipDetected ? 1 : 0));
-  els.helperPill.textContent = count > 0 ? `Активен • окон: ${count}` : 'Активен';
+  els.helperPill.textContent = count > 0 ? t('helperOnlineCount', count) : t('helperOnline');
   els.helperPill.className = 'helper-pill online';
   els.helperOffline.classList.add('hidden');
   els.helperOnline.classList.remove('hidden');
@@ -578,13 +811,24 @@ function updateHelperConfig(payload) {
 // Event Listeners
 // =========================================================================
 
+for (const btn of els.langBtns) {
+  btn.addEventListener('click', () => {
+    const lang = btn.dataset.lang === 'ru' ? 'ru' : 'en';
+    if (lang === getLang()) return;
+    saveSettings({ language: lang });
+    if (lastHelperOnline) {
+      updateHelperConfig({ language: lang });
+    }
+  });
+}
+
 els.reloadExtBtn.addEventListener('click', () => {
   chrome.runtime.reload();
 });
 
 els.returnAllBtn.addEventListener('click', () => {
   chrome.runtime.sendMessage({ type: 'RETURN_ALL_MINI_WINDOWS' }, () => {
-    showFeedback('Все мини-окна закрыты / возвращены');
+    showFeedback(t('fbAllReturned'));
     refreshPopupState();
     setTimeout(refreshHelperStatus, 250);
   });
@@ -642,20 +886,16 @@ els.optEco.addEventListener('change', () => {
 
 els.freeRamBtn.addEventListener('click', () => {
   els.freeRamBtn.disabled = true;
-  els.freeRamBtn.textContent = 'Очистка ОЗУ...';
+  els.freeRamBtn.textContent = t('freeRamBusy');
   chrome.runtime.sendMessage({ type: 'DISCARD_IDLE_TABS' }, (res) => {
     els.freeRamBtn.disabled = false;
-    els.freeRamBtn.textContent = 'Освободить ОЗУ фоновых вкладок';
+    els.freeRamBtn.textContent = t('freeRamBtn');
     if (chrome.runtime.lastError || !res || !res.ok) {
-      showFeedback('Не удалось очистить ОЗУ', true);
+      showFeedback(t('freeRamError'), true);
       return;
     }
     const n = Number(res.discarded || 0);
-    showFeedback(
-      n > 0
-        ? `Освобождена ОЗУ у ${n} фоновых вкладок + сжата память помощника!`
-        : 'Память помощника сжата (лишних фоновых вкладок нет)'
-    );
+    showFeedback(n > 0 ? t('freeRamFreed', n) : t('freeRamHelperOnly'));
   });
 });
 
@@ -683,7 +923,7 @@ els.shortcutsBtn.addEventListener('click', () => {
 });
 
 els.helperRetryBtn.addEventListener('click', () => {
-  els.helperPill.textContent = 'Проверка...';
+  els.helperPill.textContent = t('helperChecking');
   refreshHelperStatus();
 });
 
@@ -718,7 +958,7 @@ els.hlpPinNow.addEventListener('click', () => {
   chrome.runtime.sendMessage({ type: 'HELPER_PIN_NOW' }, (res) => {
     if (!chrome.runtime.lastError) {
       renderHelperUI(res);
-      showFeedback('Все мини-окна подняты поверх!');
+      showFeedback(t('fbRaisedAll'));
     }
   });
 });
@@ -726,6 +966,9 @@ els.hlpPinNow.addEventListener('click', () => {
 // Boot
 chrome.storage.local.get(DEFAULT_SETTINGS, (stored) => {
   settings = { ...DEFAULT_SETTINGS, ...(stored || {}) };
+  if (settings.language !== 'ru' && settings.language !== 'en') {
+    settings.language = detectDefaultLang();
+  }
   renderSettingsUI();
   refreshPopupState();
   refreshHelperStatus();

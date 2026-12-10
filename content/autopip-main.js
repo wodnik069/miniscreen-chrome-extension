@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const MAIN_VERSION = '3.7.0';
+  const MAIN_VERSION = '3.8.0';
   if (window.__miniScreenMainVersion === MAIN_VERSION) return;
   window.__miniScreenMainVersion = MAIN_VERSION;
 
@@ -347,7 +347,7 @@
           const raw = yt.getAvailableQualityLevels() || [];
           const levels = [];
           const seen = new Set();
-          levels.push({ id: 'auto', label: 'Авто' });
+          levels.push({ id: 'auto', label: 'Auto' });
           seen.add('auto');
           for (const q of raw) {
             if (!q || seen.has(q)) continue;
@@ -373,7 +373,7 @@
           const sorted = raw
             .slice()
             .sort((a, b) => (b.height || 0) - (a.height || 0) || (b.bitrate || 0) - (a.bitrate || 0));
-          const levels = [{ id: 'auto', label: 'Авто' }];
+          const levels = [{ id: 'auto', label: 'Auto' }];
           const seenNames = new Set();
           for (const q of sorted) {
             const lbl = formatIvsLabel(q);
@@ -400,11 +400,11 @@
           const byHeight = new Map();
           hls.levels.forEach((lvl, idx) => {
             const h = lvl.height || 0;
-            const lbl = lvl.name || (h > 0 ? `${h}p` : `Уровень ${idx + 1}`);
+            const lbl = lvl.name || (h > 0 ? `${h}p` : `Level ${idx + 1}`);
             if (!byHeight.has(lbl)) byHeight.set(lbl, { id: String(idx), label: lbl, height: h });
           });
           const sorted = Array.from(byHeight.values()).sort((a, b) => b.height - a.height);
-          const levels = [{ id: 'auto', label: 'Авто' }, ...sorted.map(({ id, label }) => ({ id, label }))];
+          const levels = [{ id: 'auto', label: 'Auto' }, ...sorted.map(({ id, label }) => ({ id, label }))];
           const isAuto = hls.autoLevelEnabled || hls.currentLevel === -1;
           const curIdx = hls.currentLevel;
           const curLvl = curIdx >= 0 && hls.levels[curIdx] ? hls.levels[curIdx] : null;
@@ -434,7 +434,7 @@
             items.push({ id: String(i), label: h > 0 ? `${h}p` : `Q${i + 1}`, height: h });
           }
           items.sort((a, b) => b.height - a.height);
-          const levels = [{ id: 'auto', label: 'Авто' }, ...items.map(({ id, label }) => ({ id, label }))];
+          const levels = [{ id: 'auto', label: 'Auto' }, ...items.map(({ id, label }) => ({ id, label }))];
           return {
             supported: levels.length > 1,
             source: 'vjs',

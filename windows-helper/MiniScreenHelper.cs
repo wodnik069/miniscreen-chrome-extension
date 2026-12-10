@@ -557,7 +557,7 @@ namespace MiniScreenHelper
     }
 
     /// <summary>
-    /// Borderless GPU DWM Thumbnail Overlay (used in DWM Overlay mode for Hunt: Showdown / DX12 MPO).
+    /// Borderless GPU DWM Thumbnail Overlay (used in DWM Overlay mode for DX12 / borderless games MPO).
     /// Because MiniWindowHost is already 100% borderless pure video, the thumbnail mirrors it cleanly 1:1.
     /// </summary>
     class DwmMirrorOverlay : Form
@@ -798,11 +798,11 @@ namespace MiniScreenHelper
     }
 
     /// <summary>
-    /// v3.1.0: True 0-Pixel-Chrome Multi-Mini-Window Manager!
+    /// v3.8.0: True 0-Pixel-Chrome Multi-Mini-Window Manager!
     /// Wraps every Chrome [MiniScreen #N] popup inside a native Windows 11 borderless rounded-corner
     /// MiniWindowHost via SetParent (0px gray bar, 0px classic close button, 100% live interaction,
-    /// smooth 125Hz drag & resize, clean instant detach on return-to-tab), plus full native Chrome PiP
-    /// and GPU DWM-overlay support over DX12 games (Hunt: Showdown 1896).
+    /// hardware VSync drag & resize, clean instant detach on return-to-tab), plus full native Chrome PiP
+    /// and GPU DWM-overlay support over DX12 / borderless-windowed games.
     /// </summary>
     class HelperContext : ApplicationContext
     {
@@ -833,6 +833,7 @@ namespace MiniScreenHelper
         private bool _forceDwmLayer = false;
         private bool _clickThrough = false;
         private int _opacityPercent = 100;
+        private string _language = System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName.Equals("ru", StringComparison.OrdinalIgnoreCase) ? "ru" : "en";
 
         // Hosted [MiniScreen #N] borderless mini-windows (keyed by child Chrome HWND)
         private readonly Dictionary<IntPtr, MiniWindowHost> _hosts = new Dictionary<IntPtr, MiniWindowHost>();
@@ -877,7 +878,14 @@ namespace MiniScreenHelper
         private ToolStripMenuItem _miForceDwmLayer;
         private ToolStripMenuItem _miDwmOverlay;
         private ToolStripMenuItem _miClickThrough;
+        private ToolStripMenuItem _miOpacity;
+        private ToolStripMenuItem _miRaise;
+        private ToolStripMenuItem _miDetachAll;
         private ToolStripMenuItem _miAutostart;
+        private ToolStripMenuItem _miLang;
+        private ToolStripMenuItem _miLangEn;
+        private ToolStripMenuItem _miLangRu;
+        private ToolStripMenuItem _miExit;
         private readonly Dictionary<int, ToolStripMenuItem> _opacityItems = new Dictionary<int, ToolStripMenuItem>();
 
         class MessageWindow : NativeWindow
@@ -972,40 +980,45 @@ namespace MiniScreenHelper
             return SystemIcons.Application;
         }
 
+        private bool IsRu
+        {
+            get { return _language == "ru"; }
+        }
+
         private NotifyIcon BuildTrayIcon()
         {
             ContextMenuStrip menu = new ContextMenuStrip();
 
-            _miStatus = new ToolStripMenuItem("MiniScreen: ожидание мини-окон...");
+            _miStatus = new ToolStripMenuItem("MiniScreen");
             _miStatus.Enabled = false;
             menu.Items.Add(_miStatus);
             menu.Items.Add(new ToolStripSeparator());
 
-            _miTopmost = new ToolStripMenuItem("Удерживать все мини-окна поверх", null, (s, e) =>
+            _miTopmost = new ToolStripMenuItem("", null, (s, e) =>
             {
                 SetConfig(topmostLock: !_topmostLock);
             });
             menu.Items.Add(_miTopmost);
 
-            _miForceDwmLayer = new ToolStripMenuItem("Анти-MPO слой (фикс Windows 11 / DX12)", null, (s, e) =>
+            _miForceDwmLayer = new ToolStripMenuItem("", null, (s, e) =>
             {
                 SetConfig(forceDwmLayer: !_forceDwmLayer);
             });
             menu.Items.Add(_miForceDwmLayer);
 
-            _miDwmOverlay = new ToolStripMenuItem("Усиленный DWM-оверлей (Ctrl+Alt+O)", null, (s, e) =>
+            _miDwmOverlay = new ToolStripMenuItem("", null, (s, e) =>
             {
                 SetConfig(dwmOverlayMode: !_dwmOverlayMode);
             });
             menu.Items.Add(_miDwmOverlay);
 
-            _miClickThrough = new ToolStripMenuItem("Сквозной клик в играх (Ctrl+Alt+L)", null, (s, e) =>
+            _miClickThrough = new ToolStripMenuItem("", null, (s, e) =>
             {
                 SetConfig(clickThrough: !_clickThrough);
             });
             menu.Items.Add(_miClickThrough);
 
-            ToolStripMenuItem miOpacity = new ToolStripMenuItem("Прозрачность");
+            _miOpacity = new ToolStripMenuItem("");
             foreach (int pct in new[] { 100, 85, 70, 50 })
             {
                 int val = pct;
@@ -1014,34 +1027,45 @@ namespace MiniScreenHelper
                     SetConfig(opacityPercent: val);
                 });
                 _opacityItems[val] = item;
-                miOpacity.DropDownItems.Add(item);
+                _miOpacity.DropDownItems.Add(item);
             }
-            menu.Items.Add(miOpacity);
+            menu.Items.Add(_miOpacity);
 
             menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add(new ToolStripMenuItem("Поднять все мини-окна поверх (Ctrl+Alt+T)", null, (s, e) =>
+            _miRaise = new ToolStripMenuItem("", null, (s, e) =>
             {
                 TickWatchdog(true);
-            }));
-            menu.Items.Add(new ToolStripMenuItem("Отцепить все мини-окна обратно в Chrome", null, (s, e) =>
+            });
+            menu.Items.Add(_miRaise);
+
+            _miDetachAll = new ToolStripMenuItem("", null, (s, e) =>
             {
                 RestoreAllWindows(true);
                 SyncMenuChecks();
-            }));
+            });
+            menu.Items.Add(_miDetachAll);
 
-            _miAutostart = new ToolStripMenuItem("Автозапуск с Windows", null, (s, e) =>
+            _miAutostart = new ToolStripMenuItem("", null, (s, e) =>
             {
                 ToggleAutostart();
             });
             menu.Items.Add(_miAutostart);
 
+            _miLang = new ToolStripMenuItem("Language / Язык");
+            _miLangEn = new ToolStripMenuItem("English", null, (s, e) => SetConfig(language: "en"));
+            _miLangRu = new ToolStripMenuItem("Русский", null, (s, e) => SetConfig(language: "ru"));
+            _miLang.DropDownItems.Add(_miLangEn);
+            _miLang.DropDownItems.Add(_miLangRu);
+            menu.Items.Add(_miLang);
+
             menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add(new ToolStripMenuItem("Выход", null, (s, e) => ExitCleanly()));
+            _miExit = new ToolStripMenuItem("", null, (s, e) => ExitCleanly());
+            menu.Items.Add(_miExit);
 
             NotifyIcon tray = new NotifyIcon
             {
                 Icon = LoadAppIcon(),
-                Text = "MiniScreen v3.7 — Безрамочные мини-окна",
+                Text = "MiniScreen v3.8",
                 Visible = true,
                 ContextMenuStrip = menu
             };
@@ -1057,11 +1081,26 @@ namespace MiniScreenHelper
         private void SyncMenuChecks()
         {
             if (_miTopmost == null) return;
+            bool ru = IsRu;
+
+            _miTopmost.Text = ru ? "Удерживать все мини-окна поверх" : "Keep all mini-windows on top";
+            _miForceDwmLayer.Text = ru ? "Анти-MPO слой (фикс Windows 11 / DX12)" : "Anti-MPO layer (Windows 11 / DX12 fix)";
+            _miDwmOverlay.Text = ru ? "Усиленный DWM-оверлей (Ctrl+Alt+O)" : "Enhanced DWM Overlay (Ctrl+Alt+O)";
+            _miClickThrough.Text = ru ? "Сквозной клик в играх (Ctrl+Alt+L)" : "Click-through gaming mode (Ctrl+Alt+L)";
+            _miOpacity.Text = ru ? "Прозрачность" : "Opacity";
+            _miRaise.Text = ru ? "Поднять все мини-окна поверх (Ctrl+Alt+T)" : "Raise all mini-windows on top (Ctrl+Alt+T)";
+            _miDetachAll.Text = ru ? "Отцепить все мини-окна обратно в Chrome" : "Detach all mini-windows back to Chrome";
+            _miAutostart.Text = ru ? "Автозапуск с Windows" : "Start with Windows";
+            _miLang.Text = ru ? "Язык / Language" : "Language / Язык";
+            _miExit.Text = ru ? "Выход" : "Exit";
+
             _miTopmost.Checked = _topmostLock;
             _miForceDwmLayer.Checked = _forceDwmLayer;
             _miDwmOverlay.Checked = _dwmOverlayMode;
             _miClickThrough.Checked = _clickThrough;
             _miAutostart.Checked = IsAutostartEnabled();
+            _miLangEn.Checked = !ru;
+            _miLangRu.Checked = ru;
 
             foreach (var kv in _opacityItems)
             {
@@ -1071,19 +1110,24 @@ namespace MiniScreenHelper
             int cnt = TotalActiveCount;
             if (cnt > 0)
             {
-                string mode = _dwmOverlayMode ? "DWM-оверлей" : "Безрамочные";
-                _miStatus.Text = string.Format("Активно мини-окон: {0} ({1})", cnt, mode);
+                string mode = _dwmOverlayMode
+                    ? (ru ? "DWM-оверлей" : "DWM overlay")
+                    : (ru ? "Безрамочные" : "Borderless");
+                _miStatus.Text = ru
+                    ? string.Format("Активно мини-окон: {0} ({1})", cnt, mode)
+                    : string.Format("Active mini-windows: {0} ({1})", cnt, mode);
                 _tray.Text = string.Format("MiniScreen: {0} ({1})", cnt, mode);
             }
             else
             {
-                _miStatus.Text = "Ожидание мини-окон Chrome...";
-                _tray.Text = "MiniScreen v3.7 — Поверх окон и игр";
+                _miStatus.Text = ru ? "Ожидание мини-окон Chrome..." : "Waiting for Chrome mini-windows...";
+                _tray.Text = ru ? "MiniScreen v3.8 — Поверх окон и игр" : "MiniScreen v3.8 — Always on top";
             }
         }
 
         private void OnHotkey(int id)
         {
+            bool ru = IsRu;
             if (id == HOTKEY_RAISE)
             {
                 TickWatchdog(true);
@@ -1092,15 +1136,19 @@ namespace MiniScreenHelper
             {
                 SetConfig(clickThrough: !_clickThrough);
                 ShowBalloon(
-                    "Игровой режим (сквозной клик)",
-                    _clickThrough ? "ВКЛ — клики проходят сквозь все мини-окна в игру" : "ВЫКЛ — мини-окна снова кликабельны");
+                    ru ? "Игровой режим (сквозной клик)" : "Click-through gaming mode",
+                    _clickThrough
+                        ? (ru ? "ВКЛ — клики проходят сквозь все мини-окна в игру" : "ON — mouse clicks pass through all mini-windows into games")
+                        : (ru ? "ВЫКЛ — мини-окна снова кликабельны" : "OFF — mini-windows are clickable again"));
             }
             else if (id == HOTKEY_DWM_OVERLAY)
             {
                 SetConfig(dwmOverlayMode: !_dwmOverlayMode);
                 ShowBalloon(
-                    "Усиленный DWM-оверлей",
-                    _dwmOverlayMode ? "ВКЛ — безрамочные GPU-оверлеи поверх Hunt / DX12" : "ВЫКЛ — прямые безрамочные мини-окна");
+                    ru ? "Усиленный DWM-оверлей" : "Enhanced DWM Overlay",
+                    _dwmOverlayMode
+                        ? (ru ? "ВКЛ — безрамочные GPU-оверлеи поверх DX12 / игр без рамок" : "ON — borderless GPU mirrors over DX12 / borderless games")
+                        : (ru ? "ВЫКЛ — прямые безрамочные мини-окна" : "OFF — direct borderless mini-windows"));
             }
         }
 
@@ -1988,7 +2036,8 @@ namespace MiniScreenHelper
             bool? dwmOverlayMode = null,
             bool? forceDwmLayer = null,
             bool? clickThrough = null,
-            int? opacityPercent = null)
+            int? opacityPercent = null,
+            string language = null)
         {
             if (topmostLock.HasValue) _topmostLock = topmostLock.Value;
             if (dwmOverlayMode.HasValue) _dwmOverlayMode = dwmOverlayMode.Value;
@@ -1998,6 +2047,11 @@ namespace MiniScreenHelper
             {
                 _opacityPercent = Math.Max(30, Math.Min(100, opacityPercent.Value));
                 foreach (var host in _hosts.Values) host.CustomOpacityPercent = null;
+            }
+            if (!string.IsNullOrEmpty(language))
+            {
+                string l = language.Trim().ToLowerInvariant();
+                if (l == "ru" || l == "en") _language = l;
             }
 
             SavePersistedConfig();
@@ -2017,6 +2071,12 @@ namespace MiniScreenHelper
                     _forceDwmLayer = Convert.ToInt32(key.GetValue("ForceDwmLayer", 0)) != 0;
                     _clickThrough = Convert.ToInt32(key.GetValue("ClickThrough", 0)) != 0;
                     _opacityPercent = Math.Max(30, Math.Min(100, Convert.ToInt32(key.GetValue("OpacityPercent", 100))));
+                    object langVal = key.GetValue("Language", null);
+                    if (langVal != null)
+                    {
+                        string l = langVal.ToString().Trim().ToLowerInvariant();
+                        if (l == "ru" || l == "en") _language = l;
+                    }
                 }
             }
             catch { }
@@ -2034,6 +2094,7 @@ namespace MiniScreenHelper
                     key.SetValue("ForceDwmLayer", _forceDwmLayer ? 1 : 0, RegistryValueKind.DWord);
                     key.SetValue("ClickThrough", _clickThrough ? 1 : 0, RegistryValueKind.DWord);
                     key.SetValue("OpacityPercent", _opacityPercent, RegistryValueKind.DWord);
+                    key.SetValue("Language", _language, RegistryValueKind.String);
                 }
             }
             catch { }
@@ -2234,7 +2295,8 @@ namespace MiniScreenHelper
                         bool? dwmLayer = ParseBoolField(body, "forceDwmLayer");
                         bool? click = ParseBoolField(body, "clickThrough");
                         int? op = ParseIntField(body, "opacityPercent");
-                        SetConfig(tLock, dwmMode, dwmLayer, click, op);
+                        string lang = ParseStringField(body, "language");
+                        SetConfig(tLock, dwmMode, dwmLayer, click, op, lang);
                     }
                     else if (path == "/trim-memory" && req.HttpMethod == "POST")
                     {
@@ -2258,7 +2320,7 @@ namespace MiniScreenHelper
 
                     int count = TotalActiveCount;
                     json = string.Format(
-                        "{{\"ok\":true,\"version\":\"3.7.0\",\"windowCount\":{0},\"hostedCount\":{1},\"pipDetected\":{2},\"topmostLock\":{3},\"dwmOverlayMode\":{4},\"forceDwmLayer\":{5},\"clickThrough\":{6},\"opacityPercent\":{7},\"autostart\":{8},\"raiseCount\":{9}}}",
+                        "{{\"ok\":true,\"version\":\"3.8.0\",\"language\":\"{10}\",\"windowCount\":{0},\"hostedCount\":{1},\"pipDetected\":{2},\"topmostLock\":{3},\"dwmOverlayMode\":{4},\"forceDwmLayer\":{5},\"clickThrough\":{6},\"opacityPercent\":{7},\"autostart\":{8},\"raiseCount\":{9}}}",
                         count,
                         _hosts.Count,
                         count > 0 ? "true" : "false",
@@ -2268,7 +2330,8 @@ namespace MiniScreenHelper
                         _clickThrough ? "true" : "false",
                         _opacityPercent,
                         IsAutostartEnabled() ? "true" : "false",
-                        _raiseCount);
+                        _raiseCount,
+                        _language);
                 }
                 finally
                 {

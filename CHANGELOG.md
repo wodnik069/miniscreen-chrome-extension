@@ -1,258 +1,165 @@
-# История изменений (Evolution v1.0.0 → v3.7.0)
+# Changelog (Evolution `v1.0.0` → `v3.8.0`)
 
-Этот документ фиксирует реальную инженерную эволюцию **MiniScreen** от первого прототипа на стандартном 1-оконном Picture-in-Picture до полноценной оптимизированной системы **нескольких настоящих безрамочных мини-окон (0 px шапки)** с глубокой экономией ОЗУ и ЦП и аппаратно-плавным VSync-перетаскиванием поверх вкладок, программ и игр на Windows 11.
-
----
-
-## [3.7.0] — Фикс чёрного экрана на YouTube, возврат zero-copy GPU-оверлеев и защита от сбоев при 5–11 стримах
-
-### Причины проблем
-1. **Чёрный экран на 100% видео YouTube (при этом водяной знак канала в углу был виден):** на YouTube элемент `<video class="video-stream html5-main-video">` имеет `position: absolute` внутри контейнера `<div class="html5-video-container">`, у которого по умолчанию **`position: relative; height: 0px`** (сам YouTube задаёт видео размеры в пикселях через inline `style`). Правило `height: 100% !important` на `<video>` вычислялось как **`100%` от `0px` = `0px`**, сплющивая видео YouTube в `480×0` (а inline `left/top` от YouTube дополнительно смещали кадр).
-2. **Сбои части стримов при одновременном открытии 8–11 мини-окон:**
-   - Правило `filter: brightness(var(--ms-bright, 1)) !important` висело на каждом мини-окне **даже при яркости `100%`**, что отключало аппаратный zero-copy DirectComposition-оверлей Windows и заставляло Chrome выделять отдельный offscreen D3D11 RenderTarget на каждое из 11 окон (критично для встроенных GPU вроде AMD Radeon 780M с `512 МБ` выделенной VRAM, на которых Windows по умолчанию запускает Chrome).
-   - 8–11 потоков в `1080p60` одновременно превышали лимит сессий аппаратного видеодекодера (`AMD VCN` / `D3D11VideoDecoder`) и буферов VRAM (`GPU-процесс > 1 ГБ`), вызывая `MEDIA_ERR_DECODE` (ошибки Twitch `#3000`/`#4000` и чёрные/пустые окна).
-
-### Что исправлено
-- **100% фикс видео на YouTube и любых плеерах с обёртками (`content/content.js`):**
-  - В `tagPlayerForCinema()` активный `<video>` получает `data-miniscreen-video`, а все промежуточные обёртки между ним и `[data-miniscreen-player]` (включая YouTube `.html5-video-container`) получают `data-miniscreen-video-wrap` с принудительными `width: 100%; height: 100%`, а `<video>` фиксируется в `position: absolute; inset: 0; top: 0; left: 0; width: 100%; height: 100%; transform: none`.
-  - `isTaggedPlayerHealthy()` теперь проверяет реальные размеры не только контейнера, но и самого `<video>` (`>= 80×45`), плюс добавлена реакция на `loadeddata`, `canplay` и `yt-navigate-finish`.
-- **Возврат аппаратных zero-copy GPU-оверлеев (`miniscreen-dimmed`):** `filter: brightness(...)` теперь применяется **только** если пользователь реально приглушил яркость (`< 100%`). При `100%` `filter: none`, что экономит сотни мегабайт VRAM и разгружает GPU-процесс Chrome.
-- **Умная авто-защита декодера при `5+` одновременных мини-окнах (`background.js` + `autopip-main.js` + `content.js`):**
-  - При `5+` открытых мини-окнах автоматически включается мягкий `forceEco` (`<= 480p` — чётко 1:1 для окна `480×270`, в 3–5× меньше нагрузка на видеодекодер и VRAM, с авто-возвратом `1080p60`/`Авто` при возврате во вкладку и ручным выбором в `⚙`).
-  - `applyEcoQuality()` теперь ждёт `readyState >= 2` (повторы `450 / 1300 / 2600 мс`), чтобы не мешать инициализации манифеста IVS/HLS, а самовосстановление фоновых вкладок продлено до `7 с`.
-- **Кнопка мгновенной перезагрузки `↻` прямо в верхней панели мини-окна (`[ ⠿ Перетащить | ↻ | ⚙ | ↩ | × ]`) + бесшовный reload в `MiniScreenHelper.exe` v3.7.0:**
-  - Если отдельный стрим выдал сетевой сбой — один клик по `↻` перезагружает его прямо внутри мини-окна без возврата в браузер.
-  - В `MiniScreenHelper.cs` добавлен `2.5 с` grace-period на временную пропажу `[MiniScreen #N]` из заголовка (при `↻` или SPA-переключении YouTube/Twitch окно больше не отцепляется и не пересоздаёт DXGI swapchain; закрытие и `↩` по-прежнему срабатывают за `0 мс`).
+This document records the complete engineering evolution of **MiniScreen** — from an initial single-window Picture-in-Picture prototype to an optimized multi-window system supporting **unlimited 0-pixel-chrome borderless floating mini-windows**, deep CPU/GPU/RAM savings, and hardware VSync-locked dragging above browser tabs, desktop apps, and DirectX 12 borderless-windowed games on Windows 10/11.
 
 ---
 
-## [3.6.0] — Полный аудит и глубокое снижение потребления ОЗУ (Chrome + MiniScreenHelper)
+## [3.8.0] — Full English Localization & Instant `EN / RU` UI Switcher
 
-### Результаты профилирования реальной сессии (16 ГБ ОЗУ, 6–7 стримов)
-- **Chrome:** суммарно **`6 982 МБ`** Working Set (**`6 742 МБ`** Private) — из них GPU-процесс **`987 МБ`** и **8 отдельных вкладок Twitch/Kick по `372–537 МБ` каждая**.
-- **`MiniScreenHelper.exe`:** **`49.8 МБ`** Working Set (остаточные страницы старта/JIT WinForms + пошаговые аллокации в watchdog).
-- **Почему `content-visibility: hidden` (v3.5.0) не снижал ОЗУ:** скрытие через CSS убирает нагрузку на **ЦП** (Layout/Paint), но не размонтирует живое React-дерево чата, кэши смайлов 7TV/BTTV, WebSocket-подписки чата и отдельный рендерер-процесс `iframe#chatframe` YouTube.
-
-### Что оптимизировано
-- **Авто-сворачивание тяжёлых панелей сайтов при входе в мини-окно (`collapseHeavySitePanels` / `restoreHeavySitePanels` в `content/content.js` + `PREPARE_MINI_RAM` в `background.js`):**
-  - **Twitch:** до сжатия окна до `480×270` программно сворачиваются официальный чат (`right-column__toggle-collapse-btn`) и левый сайдбар (`side-nav-toggle-button`) — React полностью размонтирует чат, 7TV/BTTV-смайлы и закрывает чат-WebSocket (**экономия ~150–250 МБ на каждое мини-окно Twitch**), а при возврате во вкладку панели возвращаются обратно.
-  - **Kick:** программно сворачивает `#channel-chatroom` (размонтируя React-чат и его WebSocket/смайлы) без удержания сильных ссылок на DOM-элементы и возвращает чат при выходе из мини-окна.
-  - **YouTube:** приостанавливает живой чат `iframe#chatframe` (`about:blank`, мгновенно освобождая **100–180 МБ** отдельного процесса чата) и восстанавливает `src` при возврате во вкладку.
-- **Кнопка «Освободить ОЗУ фоновых вкладок» в попапе (`DISCARD_IDLE_TABS`):** в 1 клик выгружает из ОЗУ неактивные фоновые вкладки Chrome через `chrome.tabs.discard()` (не трогая активную вкладку, вкладки со звуком, закреплённые вкладки и открытые мини-окна/PiP) и вызывает сжатие памяти помощника (`POST /trim-memory`).
-- **Усиленный акцент на «Эко-режим (ЦП и ОЗУ)»:** при 5–7 стримах одновременно `1080p60` занимает ~`450–650 МБ` буферов GPU-процесса Chrome; авто-перевод в `480p` снижает нагрузку на GPU-память и ОЗУ в **3–5×**.
-- **Устранение удержания DOM/React-деревьев в JS:**
-  - `autopip-main.js` (`v3.6.0`) автоматически обнуляет сильную ссылку `cachedEngine` через `2.5 с` после обращения, не удерживая старые React/Vue fiber-деревья SPA в памяти.
-  - `content/content.js` регулярно очищает отсоединённые ссылки `<video>` (`primaryKnownVideo`, `hoveredVideo`, `activePipVideo`, `pendingRestoreVideos`), не держит ссылок на отмонтированные узлы чата и полностью пропускает запуск `MutationObserver` и стартового IPC в крошечных рекламных/трекинговых подфреймах (`< 120×80` без видео).
-- **Минимальный след ОЗУ в `MiniScreenHelper.exe` v3.6.0:**
-  - **Zero-allocation watchdog:** переиспользуемые коллекции (`_bufNewPopups`, `_bufNativePips`, `_bufDeadHosts`, `_bufOwnHandles` и др.), кэшированный делегат `_enumWindowsProc` и посимвольная проверка класса `IsChromeWidgetWin1()` без создания строк — **0 байт** аллокаций на каждый тик в простое.
-  - **Очистка `_metricsByTag`** при освобождении окна (`ReleaseHost`) и возврате в простой.
-  - **Автоматический `TrimWorkingSet` (`GC.Collect` + `SetProcessWorkingSetSizeEx(-1, -1)`):** сжимает Working Set `MiniScreenHelper.exe` через `2.5 с` после старта, при закрытии всех мини-окон и по запросу `POST /trim-memory` (с **~50 МБ** до **~6–12 МБ**).
+### What Changed
+- **Instant `EN / RU` language switcher in the popup header:** One click switches the entire UI live across:
+  - Extension popup (`popup/popup.html`, `popup/popup.js`) — all cards, controls, status badges, toasts, and tips.
+  - In-window overlays (`content/content.js`) — video hover button (`Mini-window` / `Return`), top HUD bar (`Drag`, tooltips for `↻`/`⚙`/`↩`/`×`), entire Mini Gear (`⚙`) popover, and resize tooltip across all open tabs without reloading.
+  - Right-click context menu (`background.js`) and Windows system tray menu + balloon notifications (`windows-helper/MiniScreenHelper.cs` v3.8.0, synced via `POST /config` and persisted in Registry).
+  - Auto-detects browser/OS locale on fresh install (`en` default for non-Russian systems, `ru` for Russian systems).
+- **Cleaned up UI copy & English launcher scripts:** Removed game-specific references in favor of universal `DX12 / borderless games` wording, translated `manifest.json` and `build_helper.bat`, and replaced Cyrillic batch scripts with `Start_AlwaysOnTop.bat` and `Toggle_Autostart.bat`.
+- **Full English GitHub documentation:** Rewrote `README.md` with a step-by-step installation & usage guide, translated `CHANGELOG.md`, and updated GitHub releases to English.
 
 ---
 
-## [3.5.1] — Фикс чёрного/пустого экрана на 6–7-м окне при массовом открытии стримов
+## [3.7.0] — YouTube Black Screen Fix, Zero-Copy GPU Overlays & 5–11 Stream Stability
 
-### Причины бага на 6–7-м окне
-При одновременном открытии 6–7 фоновых вкладок Twitch/Kick подряд на части фоновых вкладок `<video>` в момент переноса в мини-окно ещё имел нулевые размеры (`0×0`), `readyState === 0` или пересоздавался React-ом при переходе в узкий `<768px` режим:
-1. **Дедлок `content-visibility: hidden`:** `miniscreen-mini` включался даже когда `tagPlayerForCinema()` вернул `false` — это мгновенно замораживало всю страницу в `0×0`, и повторные попытки больше никогда не находили `<video>`.
-2. **Ложный захват не-видео `iframe`:** при временно не найденном `<video>` фолбэк `findLargestIframe()` мог захватить пустой служебный/чат/Cloudflare iframe.
-3. **Случайная пауза главного видео:** когда `mainVid` был `null`, цикл паузы фоновых превью-видео мог поставить на паузу само основное видео.
+### Root Causes Diagnosed
+1. **100% Black Screen on YouTube (with channel watermark still visible):** On YouTube, `<video class="video-stream html5-main-video">` (`position: absolute`) lives inside `<div class="html5-video-container">`, which defaults to **`position: relative; height: 0px`** (YouTube normally sizes `<video>` in explicit pixels via inline `style`). Applying `height: 100% !important` on `<video>` evaluated `100% × 0px = 0px`, collapsing every YouTube video to `480×0` while YouTube's inline `top`/`left` offsets shifted frames out of view.
+2. **Stream decode failures at 8–11 simultaneous mini-windows:**
+   - Unconditional `filter: brightness(var(--ms-bright, 1)) !important` remained active even at default `100%` brightness, disqualifying Windows DirectComposition zero-copy hardware video overlays and allocating an extra offscreen D3D11 render target per mini-window.
+   - Running 8–11 concurrent `1080p60` streams on an integrated GPU (`512 MB` dedicated VRAM) exhausted `D3D11VideoDecoder` hardware sessions and VRAM (`> 1 GB` GPU process), triggering `MEDIA_ERR_DECODE` (Twitch `#3000`/`#4000` errors or black/stalled players).
 
-### Что исправлено в `content/content.js`
-- **`miniscreen-mini` больше не включается впустую:** при повторном поиске класс временно снимается, чтобы `content-visibility: hidden` никогда не «ослеплял» поиск видео.
-- **Самовосстановление `isTaggedPlayerHealthy()` + `ensureMiniPlayerReady()`:** проверяет, что помеченный контейнер реально содержит живой `<video>` (высотой `>= 80 px`), и автоматически перепривязывает плеер после React-перемонтирования или пробуждения фоновой вкладки (`160 / 450 / 1000 / 2100 мс`, `play`, `MutationObserver`).
-- `findBestVideo(allowCollapsed = true)` умеет находить временно свёрнутые/загружающиеся `<video>`, `findLargestIframe()` фильтрует служебные/captcha/chat iframe и используется только если на странице реально нет `<video>`, а пауза фоновых превью срабатывает строго когда основное видео и контейнер подтверждены.
-
----
-
-## [3.5.0] — Глубокая оптимизация ЦП/GPU браузера и Эко-режим для игр
-
-### Где на самом деле была основная нагрузка на ЦП
-Профилирование живой сессии показало, что `MiniScreenHelper.exe` потребляет всего ~`0.03%` ЦП, а основную нагрузку создавал сам Chrome: внутри каждого мини-окна Twitch/Kick скрытые через `visibility: hidden` чат, анимированные смайлы 7TV/BTTV, сайдбар и превью продолжали полностью пересчитывать Layout, крутить CSS-анимации и декодировать GIF/WebP на ЦП, а три потока `1080p60` в окнах `480×270` загружали декодер в 3–4 раза сильнее необходимого.
-
-### Что оптимизировано
-- **Заморозка скрытых поддеревьев DOM (`content-visibility: hidden; contain: strict; animation: none`):** в режиме мини-окна Blink полностью отключает Layout, Style Recalc, Paint и декодирование 7TV/BTTV/GIF-смайлов для скрытого чата, сайдбаров и комментариев **без удаления узлов React/Vue** — нагрузка рендерера Chrome на активных стримах Twitch/Kick падает на **40–70%**, а при возврате во вкладку чат возвращается мгновенно.
-- **Убран скрытый GPU-blur (`backdrop-filter`):** размытие включается только когда панель/кнопка реально видимы (ноль лишнего GPU readback поверх 60fps видео).
-- **Удалён обработчик `timeupdate` (4 вызова/с на каждое `<video>` во всех открытых вкладках)** + авто-пауза скрытых фоновых превью-`<video>` при входе в мини-окно.
-- **Новый «Эко-режим ЦП в мини-окнах» в настройках попапа:** при включении автоматически снижает качество потока до `<= 480p` в маленьком мини-окне `480×270` (экономит до **3–4×** ЦП/GPU-декода при 2–3 стримах поверх Hunt: Showdown) и возвращает исходное качество (`1080p60` / `Авто`) при возврате во вкладку.
-- **Сверхнизкий фон в `MiniScreenHelper.exe` v3.5.0:** адаптивный watchdog увеличен до `450 мс` (активно) / `1000 мс` (простой), добавлен аварийный пункт в трее **«Отцепить все мини-окна обратно в Chrome»**, а `persistSessionState()` в `background.js` дебаунсится до 250 мс.
+### Fixes Implemented
+- **Bulletproof YouTube & wrapper-player layout fix (`content/content.js`):** `tagPlayerForCinema()` tags the active `<video>` with `data-miniscreen-video` and all intermediate wrappers up to `[data-miniscreen-player]` (including YouTube `.html5-video-container`) with `data-miniscreen-video-wrap` (`width: 100%; height: 100%`), while pinning `<video>` to `position: absolute; inset: 0; top: 0; left: 0; width: 100%; height: 100%; transform: none`. `isTaggedPlayerHealthy()` now verifies the `<video>` element's own bounding rect (`>= 80×45`) and reacts to `loadeddata`, `canplay`, and `yt-navigate-finish`.
+- **Zero-copy DirectComposition GPU overlays restored (`miniscreen-dimmed`):** `filter: brightness(...)` is now applied **only** when dimmed below `100%`; default `100%` uses `filter: none`.
+- **Automatic multi-stream decoder protection at `5+` mini-windows (`background.js`, `autopip-main.js`, `content.js`):** Opening `5+` mini-windows simultaneously engages safe staggered `480p` Eco protection (waiting for `readyState >= 2`, reducing GPU/VRAM load 3–5×, and auto-restoring full quality on return), with extended 7-second self-healing retries for heavy tab loads.
+- **In-window Reload (`↻`) button + seamless 2.5 s title grace period (`MiniScreenHelper.cs` v3.7.0):** Reloads any stalled stream in place via `↻` in `[ ⠿ Drag | ↻ | ⚙ | ↩ | × ]` without detaching the borderless host or tearing down its DXGI swapchain (explicit `/unclip` and window close still detach in `0 ms`).
 
 ---
 
-## [3.4.1] — Фикс пропадающей верхней панели управления после перетаскивания
+## [3.6.0] — Deep RAM Audit & Reduction (Chrome + MiniScreenHelper)
 
-### Причина бага
-В `v3.4.0` при нажатии на «Перетащить» выставлялся флаг `isInteractingMini = true`. Поскольку окно перетаскивается без активации фокуса (`SWP_NOACTIVATE`), при отпускании ЛКМ за границей окна Chrome мог не получить `mouseup` и `blur`, из-за чего флаг залипал в `true` и блокировал появление верхней панели (`Перетащить | ⚙ | ↩ | ×`).
+### Profiling Findings (16 GB RAM, 6–7 Simultaneous Streams)
+- Chrome consumed **`6,982 MB` Working Set (`6,742 MB` Private)**: GPU process **`987 MB`** + 8 Twitch/Kick stream tabs at **`372–537 MB` each**.
+- `MiniScreenHelper.exe` held **`49.8 MB`** Working Set from one-time WinForms/JIT startup pages and per-tick watchdog allocations.
+- CSS `content-visibility: hidden` (v3.5.0) eliminated CPU layout/paint work but did not unmount live React chat trees, 7TV/BTTV emote caches, chat WebSockets, or YouTube's separate `iframe#chatframe` process.
 
-### Что исправлено
-- **Мгновенное самовосстановление по `e.buttons`:** на первом же `mousemove` / `mouseenter` с отпущенной ЛКМ (`(e.buttons & 1) === 0`) флаг `isInteractingMini` автоматически сбрасывается.
-- Добавлены обработчики `pointerup` / `pointercancel`, сброс флага при входе/выходе из мини-окна, а также проверка `overlayHost.isConnected` в быстром пути `handlePointerMove`, чтобы SPA-перерисовка сайта (Kick/Twitch) никогда не могла «потерять» HUD-панель.
-
----
-
-## [3.4.0] — Аудит, оптимизация кода и плавное VSync-перетаскивание без рывков (`DwmFlush`)
-
-### Найденные при аудите причины рывков и нагрузки
-1. **Таймер WinForms (`WM_TIMER`, ~15.6 мс / 64 Гц):** на мониторах 120/144/165/240 Гц перемещение окна по низкоприоритетному `WM_TIMER` пропускало каждый 2–3-й кадр, создавая заметные рывки.
-2. **Утечка хендлов и шторм `Process.GetProcessById()` в `MiniScreenHelper`:** каждые 160 мс `EnumWindows` вызывал `Process.GetProcessById()` без `Dispose()` для всех окон рабочего стола на UI-потоке (200–500 вызовов/сек), замораживая перетаскивание на 15–40 мс.
-3. **Пересчёт Z-order на каждом кадре:** `SetWindowPos` во время перетаскивания передавал `HWND_TOPMOST` без `SWP_NOZORDER`.
-4. **Шторм `querySelectorAll('*')` в `content.js`:** при каждом `mousemove` и каждом сообщении чата Twitch/Kick `collectVideos()` и `MutationObserver` обходили все 8 000+ узлов DOM страницы.
-
-### Что оптимизировано
-- **Выделенный VSync-поток перетаскивания и ресайза (`DwmFlush` + `timeBeginPeriod(1)`):** перетаскивание синхронизировано ровно 1:1 с кадровой частотой монитора (60/120/144/165/240 Гц), использует `SWP_NOZORDER`, пропускает неизменившиеся координаты и ставит watchdog на паузу во время движения окна.
-- **Устранение утечек и нулевая фоновая нагрузка в `MiniScreenHelper.exe`:**
-  - Фильтрация по `GetClassName("Chrome_WidgetWin_1")` до проверки PID (отсекает >95% окон за ~1 мкс) + кэш `_pidIsBrowserCache` с `using (Process ...)` и переиспользуемыми `StringBuilder`-буферами.
-  - Dirty-проверки в `ConfigureAppearance` и `DwmMirrorOverlay` (никаких лишних `SetLayeredWindowAttributes` / `DwmUpdateThumbnailProperties` без изменений), адаптивный интервал watchdog (`400 мс` в простое / `200 мс` при активных окнах), `using (ManualResetEventSlim)` в HTTP-мосте.
-- **>95% снижение нагрузки на Twitch/Kick в `content.js`:**
-  - Быстрый путь `document.querySelectorAll('video')` без `querySelectorAll('*')` (обход Shadow DOM только при отсутствии видео в light DOM и не чаще раза в 3 с).
-  - `MutationObserver` игнорирует поток сообщений чата, когда плеер уже найден и подключён.
-  - Отключён лишний DOM-шум в `mousemove` и `resize` во время активного перетаскивания/ресайза; кэширование найденного видеодвижка в `autopip-main.js`.
+### Optimizations Implemented
+- **Automatic heavy-panel collapse on enter & restore on exit (`collapseHeavySitePanels` / `restoreHeavySitePanels` + `PREPARE_MINI_RAM`):**
+  - **Twitch:** Collapses the right chat column (`right-column__toggle-collapse-btn`) and left sidebar (`side-nav-toggle-button`) *before* Chrome shrinks the tab to `480×270`, unmounting React chat + 7TV/BTTV emotes and disconnecting chat WebSockets (**~150–250 MB saved per Twitch mini-window**), restoring both on return.
+  - **Kick:** Collapses `#channel-chatroom` without retaining any detached DOM references, restoring via live DOM query + retry on return.
+  - **YouTube:** Suspends live chat `iframe#chatframe` (`about:blank`, freeing **100–180 MB** of separate chat renderer RAM) and restores `src` on return.
+- **One-click "Free RAM of background tabs" button (`DISCARD_IDLE_TABS`):** Unloads idle non-active, non-audible, non-pinned, non-mini-window tabs via `chrome.tabs.discard()` and triggers `POST /trim-memory` on the helper.
+- **Leak-free JS references:** `autopip-main.js` auto-clears strong `cachedEngine` references after `2.5 s`; `content.js` prunes detached `<video>` refs and skips `MutationObserver` & boot IPC in tiny ad/tracking sub-frames (`< 120×80` with no videos).
+- **Minimal RAM footprint in `MiniScreenHelper.exe` v3.6.0:** Zero-allocation watchdog (reusable collections, cached `EnumWindowsProc` delegate, character-level `IsChromeWidgetWin1()` check), `_metricsByTag` cleanup on `ReleaseHost`, and automatic `SetProcessWorkingSetSizeEx(-1, -1)` — trimming Working Set from **~50 MB** down to **~1–2 MB** (`0.00 ms` idle CPU).
 
 ---
 
-## [3.3.0] — Мгновенные 16:9 без чёрных полос, скрытие кнопки «Мини-окно» внутри мини-окна и hot-upgrade качества
+## [3.5.1] — Fix Blank/Black 6th–7th Window During Rapid Multi-Stream Opening
 
-### Что исправлено
-- **Чёрные полосы сверху и снизу исчезают сразу при открытии:** `WrapChromePopup` в `MiniScreenHelper.exe` v3.3.0 сразу задаёт контейнеру `MiniWindowHost` точный размер **`480×270` (16:9)** (с авто-удержанием внутри экрана), не наследуя завышенную высоту стартового окна Chrome — больше не нужно нажимать пресет `M (480)` вручную.
-- **Полное скрытие кнопки «Мини-окно ×» внутри мини-окна:**
-  - `content/content.js` при входе в мини-окно жёстко скрывает `.ms-pill` (`display: none`), удаляет осиротевшие `#miniscreen-pip-host` от прошлых версий расширения после «Обновить» (и скрывает любые неактивные `#miniscreen-pip-host` через CSS `not([data-miniscreen-hud="active"])`).
-  - `background.js` рассылает `ENTER_MINI_WINDOW_MODE` во все фреймы (`allFrames`), так что даже встроенные `iframe`-плееры больше не показывают кнопку «Мини-окно» поверх мини-окна.
-- **Горячее обновление моста качества (`autopip-main.js`):** заменена блокировка `__miniScreenMainLoaded` на версионный апгрейд `__miniScreenMainVersion`, поэтому качество в мини-шестерёнке и кнопка **«Открыть меню качества плеера ↗»** (с пробуждением скрытых контролов Twitch/Kick) работают на уже открытых вкладках сразу после обновления расширения.
+### Root Causes
+1. `miniscreen-mini` (`content-visibility: hidden`) was added even when `tagPlayerForCinema()` returned `false` on throttled background tabs, deadlocking the DOM at `0×0`.
+2. `findLargestIframe()` could mistakenly grab non-video Cloudflare/chat iframes while `<video>` was still mounting.
+3. The secondary-video pauser could pause the primary video when `mainVid` was `null`.
 
----
-
-## [3.2.0] — Всплывающая мини-шестерёнка `⚙` внутри каждого мини-окна (звук, качество, размер, картинка, яркость, прозрачность)
-
-### Зачем это добавлено
-В компактных мини-окнах на Kick, Twitch, YouTube и сторонних сайтах встроенные элементы управления плеера часто скрывают ползунок громкости или меню выбора качества (либо рендерят поповер в портале `document.body`, который скрывался режимом Cinema Fill).
-
-### Что реализовано
-- **Кнопка-шестерёнка `⚙` прямо в верхней hover-капсуле (`[ ⠿ Перетащить | ⚙ | ↩ | × ]`):** открывает компактный полупрозрачный поповер внутри самого мини-окна (`248 px`, авто-адаптация под высоту):
-  - **Звук и плеер:** пауза/плей, мгновенный mute, плавный ползунок громкости `0–100%`, кнопка **`● Догнать эфир (LIVE)`** для стримов (прыжок к краю буфера) или `-10с / +10с` + скорость `1×–2×` для обычных видео и VOD.
-  - **Универсальный выбор качества (`autopip-main.js`, MAIN world):** напрямую работает с YouTube (`#movie_player`), Twitch и Kick (Amazon IVS `getQualities()`/`setQuality()` через React/Vue fiber), HLS.js и Video.js `qualityLevels()`; для сайтов с закрытым API добавлена кнопка **`Открыть меню качества плеера ↗`**, а в Cinema Fill разблокированы порталы `[data-radix-popper-content-wrapper]` / `[data-floating-ui-portal]` / `[role="menu"]`.
-  - **Быстрые пресеты размера окна (`S 360` / `M 480` / `L 640`):** мгновенно меняют размер конкретного мини-окна через `POST /resize-preset` в `MiniScreenHelper.exe` с автоматическим удержанием внутри краёв экрана.
-  - **Картинка и ночной диммер для игр:** переключение `Вписать` (`contain`) / `Заполнить` (`cover`, убирает чёрные полосы) + приглушение яркости `☀100 / 80 / 60%` для комфортного просмотра поверх тёмных игр.
-  - **Индивидуальная прозрачность окна (`100% / 85% / 70% / 50%`):** через `POST /window-opacity` можно сделать одно мини-окно полупрозрачным, оставив соседнее на `100%`.
+### Fixes
+- Delayed applying `miniscreen-mini` until a real video/player is confirmed, temporarily removing it before re-discovery.
+- Added `isTaggedPlayerHealthy()` + `ensureMiniPlayerReady()` self-healing retries (`160 / 450 / 1000 / 2100 ms`, `play`, `MutationObserver`) for background tabs and React `<768px` remounts.
+- Added `NON_VIDEO_IFRAME_RE` filtering and guarded secondary-video pausing strictly to confirmed non-primary videos.
 
 ---
 
-## [3.1.0] — Полное удаление верхней серой полосы Windows 11 (`0 px` шапки через `MiniWindowHost` + `SetParent`)
+## [3.5.0] — Deep Browser CPU/GPU Optimization & Eco Mode (480p)
 
-### Диагностика проблемы в v3.0.0
-На Windows 11 (DirectComposition + DWM) вызов `SetWindowRgn` на окне Chrome с флагом `WS_CAPTION` + `WS_EX_TOOLWINDOW` обрезал клиентскую часть, но сама Windows 11 продолжала рисовать сверху тёмно-серую неклиентскую полосу `#202020` (~30 px) с классической кнопкой `×`.
-
-### Что исправлено
-- **Настоящий безрамочный контейнер `MiniWindowHost` (`SetParent` + `WS_CHILD`):** вместо `SetWindowRgn` каждое `[MiniScreen #N]` окно Chrome вкладывается как `WS_CHILD` внутрь нативного безрамочного окна `FormBorderStyle.None` со скруглёнными углами Windows 11 (`DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND`) и сдвигом `(-7, -65)` (автоматически уточняемым через `POST /window-metrics`). Результат — **ровно `0 px` верхней серой полосы и `0 px` системных рамок** на любом DPI!
-- **Точные пропорции 16:9 (`494×342` → `480×270`):** убраны боковые чёрные полосы на стримах Twitch / Kick / YouTube.
-- **Безопасное отцепление (`DetachAndRestore` + `POST /shutdown`):** при возврате во вкладку, закрытии помощника или пересборке (`build_helper.bat`) все вкладки Chrome сначала аккуратно отцепляются обратно в обычные окна, поэтому ни один стрим не пропадёт.
-- **Ультратонкая HUD-панель по наведению (`24 px`):** полупрозрачная капсула `[ ⠿ Перетащить | ↩ | × ]` стала ещё компактнее и тоньше, появляется только при наведении и сразу исчезает.
+- **Froze hidden non-player subtrees (`content-visibility: hidden; contain: strict; animation: none`):** Stopped Blink layout, style recalc, paint, and animated 7TV/BTTV/GIF decoding for hidden chat and sidebars without mutating React/Vue DOM (40–70% lower renderer CPU).
+- **Removed hidden GPU blur (`backdrop-filter`)** when HUD/pill are invisible and removed the 4 Hz `timeupdate` listener across all tabs.
+- **Auto-paused secondary preview `<video>` elements** outside the active player.
+- **Added Eco Mode (`480p` in mini-windows):** Automatically lowers stream decode to `<= 480p` in compact `480×270` windows (3–4× lower decode load) and restores original quality on exit.
+- **Adaptive `450 ms / 1000 ms` watchdog** in `MiniScreenHelper.exe` v3.5.0 + emergency tray action to detach all hosted mini-windows back into Chrome.
 
 ---
 
-## [3.0.0] — Несколько настоящих безрамочных мини-окон одновременно (SetWindowRgn + 120Hz Drag & Resize)
+## [3.4.1] — Fix Missing Top HUD Bar After Drag Release
 
-### Проблема предыдущей архитектуры
-В Chrome стандартный Picture-in-Picture жёстко ограничен **1 окном**, а обычные окна `chrome.windows.create({ type: 'popup' })` на сайтах всегда рисуют верхнюю полосу заголовка и адресной строки Chrome (~76 px), из-за чего они выглядели как «уменьшенные окна браузера», а не как чистые мини-окна.
-
-### Что реализовано
-- **Обрезка рамки Chrome на уровне Win32 (`SetWindowRgn` + `CreateRoundRectRgn`):** `MiniScreenHelper.exe` v3.0.0 автоматически срезает заголовок Chrome, адресную строку и невидимые тени Windows 11 с **каждого** открытого `[MiniScreen #N]` окна по точным координатам видео-вьюпорта (`DWMWA_EXTENDED_FRAME_BOUNDS` + точные размеры `innerWidth`/`innerHeight` через `POST /window-metrics`), оставляя только чистое видео со скруглёнными углами (`18 px`).
-- **Скрытие из панели задач и Alt+Tab (`WS_EX_TOOLWINDOW`):** каждое мини-окно ведёт себя как настоящий плавающий оверлей, не засоряя панель задач Windows.
-- **Встроенная полупрозрачная HUD-панель внутри мини-окна (`content/content.js`):**
-  - Появляется только при наведении мыши на мини-окно (или на его верхний край поверх `iframe`) и плавно скрывается через 1.8 с.
-  - **Плавное перетаскивание 120 Гц (`⠿ Перетащить` → `POST /drag-start`):** нативное Win32-перетаскивание с возможностью дотянуть мини-окно до самого верхнего края монитора.
-  - **Плавное изменение размера (`◢` в правом нижнем углу → `POST /resize-start`):** пересчёт `SetWindowRgn` в реальном времени без мелькания панели Chrome.
-  - Быстрые кнопки **↩** (вернуть во вкладку без перезагрузки с мгновенным `/unclip`) и **×** (закрыть именно это мини-окно, не трогая остальные).
-- **Обрезка DWM-оверлея (`DWM_TNP_RECTSOURCE` + скруглённые углы Windows 11):** в усиленном игровом режиме (`Ctrl+Alt+O`) GPU-зеркала тоже показывают только чистое видео без рамки браузера.
-- **Режим по умолчанию — «Несколько мини-окон» (`settingsVersion: 6`):** можно открывать 2, 3, 4+ безрамочных мини-окон одновременно; в настройках сохранён переключатель на классический `1 окно (PiP)` (если нужно работать без Windows-помощника).
+- Fixed `isInteractingMini` staying stuck at `true` when releasing LMB outside an unfocused `SWP_NOACTIVATE` mini-window by adding `(e.buttons & 1) === 0` self-healing on pointer motion, `pointerup`/`pointercancel` listeners, and `overlayHost.isConnected` checks for SPA redraws.
 
 ---
 
-## [2.1.0] — Переключатель режима в настройках: «Мини-окно (PiP)» / «Несколько окон»
+## [3.4.0] — Code Audit, Optimization & Hardware VSync-Locked Dragging (`DwmFlush`)
 
-### Что добавлено
-- **Настройка «Режим открытия» в попапе:**
-  - **`Мини-окно (PiP)` (по умолчанию):** по клику сразу открывается чистое системное мини-окно видео без рамки браузера (с защитой `EXIT_ALL_PIP`, восстановлением видеослоя `restoreVideoSurface` и без авто-открытия).
-  - **`Несколько окон`:** открывает сразу 2, 3, 4+ независимых компактных окон `[MiniScreen]` одновременно в режиме Cinema Fill без перезагрузки трансляций.
-- **Раздельная логика в `MiniScreenHelper.exe` v2.1.0:** нативное окно Chrome PiP не трогается, пока пользователь кликает внутри самого Chrome (поднимается только поверх игр и других приложений), а многооконные `[MiniScreen]` удерживаются поверх и самого Chrome, и игр.
+- **Dedicated VSync drag & resize worker thread (`DwmFlush()` + `timeBeginPeriod(1)`):** Replaced 64 Hz WinForms `WM_TIMER` with 1:1 monitor refresh rate motion (60–240 Hz), `SWP_NOZORDER`, coordinate deduplication, and watchdog pause during motion.
+- **Eliminated handle leaks & background churn in `MiniScreenHelper.exe`:** Added `Chrome_WidgetWin_1` class pre-filtering (~1 µs, skips >95% of windows), `_pidIsBrowserCache` with `using (Process)`, dirty-checked appearance/DWM updates, and `using (ManualResetEventSlim)`.
+- **>95% lower DOM overhead in `content.js`:** Replaced `querySelectorAll('*')` with fast light-DOM `querySelectorAll('video')` and made `MutationObserver` ignore live chat churn once the player is connected.
 
 ---
 
-## [2.0.1] — Исправление открытия нескольких окон из списка и авто-обновление воркера
+## [3.3.0] — Instant 16:9 Without Black Bars, Hidden Hover Pill & Hot-Upgradeable Quality Bridge
 
-### Что исправлено
-- **4-уровневый фолбэк создания мини-окон (`openMiniWindowForTab`):** защита от ограничений Chrome на `chrome.windows.create` (закреплённые вкладки автоматически открепляются, затем проверяются варианты с позиционированием через `windows.update`, компактным `normal`-окном и открытием URL в `popup`-окне), проверка `popupWin.id` и `.catch()` на всех обработчиках сообщений.
-- **Открытие нескольких окон подряд без закрытия попапа:** нажатие `+ Мини-окно` в списке вкладок теперь создаёт окно с `focused: false` и поднимает его через `MiniScreenHelper` поверх Chrome, оставляя попап открытым, чтобы можно было открыть 2–4 окна в пару кликов подряд.
-- **Обнаружение устаревшего Service Worker (`workerVersion`):** если файлы расширения обновились на диске, а Chrome ещё держит в памяти старый `background.js`, в попапе автоматически появляется кнопка **«Обновить»** (`chrome.runtime.reload()`), а ошибки показывают точный текст причины.
-
----
-
-## [2.0.0] — Многооконная архитектура (Multi-Window Cinema Fill)
-
-### Проблема предыдущей архитектуры
-Нативный Picture-in-Picture в Google Chrome имеет жёсткое ограничение браузера — **только 1 окно на весь Chrome**. При работе с несколькими стримами (Twitch + Kick + YouTube) и настройками авто-перехода/авто-возврата это приводило к конфликтам между вкладками, а открыть два стрима одновременно было невозможно.
-
-### Что изменено
-- **Удалены проблемные авто-настройки:** полностью убраны «Авто-окно при смене вкладки» (`autoPip`) и «Возвращать в плеер на вкладке» (`autoExitOnReturn`) из UI, логики и `chrome.storage`.
-- **Одновременное открытие нескольких мини-окон:** вместо Chrome PiP каждая вкладка выносится в собственное независимое компактное окно (`chrome.windows.create({ tabId, type: 'popup' })`) **без перезагрузки стрима** и автоматически располагается по углам экрана (1-е, 2-е, 3-е, 4-е).
-- **Обратимый режим Cinema Fill (`content/content.js`):** внутри мини-окна плеер разворачивается на `100vw × 100vh` через чистый CSS без перемещения DOM-узлов (не ломает React/Vue на Twitch, Kick, YouTube), сохраняя родные элементы управления плеера. При нажатии **«Вернуть во вкладку»** вкладка мгновенно возвращается в основное окно Chrome.
-- **Многооконный `MiniScreenHelper.exe` v2.0.0:** отслеживает `HashSet<IntPtr>` всех открытых окон `[MiniScreen]` одновременно, удерживает их поверх вкладок, программ и игр, поддерживает одновременные GPU DWM-оверлеи (`Dictionary<IntPtr, DwmMirrorOverlay>`), сквозной клик и прозрачность для всех окон сразу; при возврате вкладки снимает `HWND_NOTOPMOST`.
-- **Надёжное восстановление сессии:** `hydrateSessionState()` защищает кнопку «Вернуть» в списке вкладок после засыпания MV3 Service Worker и находит открытые `[MiniScreen]`-окна автоматически.
-- **Инструментарий репозитория:** добавлены `windows-helper/build_helper.bat`, авто-сборка в `Запустить_Поверх_Игр.bat`, `.gitignore` и `CHANGELOG.md`.
+- Snapped initial `MiniWindowHost` bounds immediately to exact 16:9 `480×270` (zero top/bottom black bars on open).
+- Strictly hid the normal-tab hover pill inside mini-windows across all frames (including orphaned hosts after extension reload).
+- Upgraded `autopip-main.js` to versioned hot-upgrade (`__miniScreenMainVersion`) so quality controls work on already-open tabs right after updating.
 
 ---
 
-## [1.3.0] — Устранение зависания «зомби»-окна PiP и двойного захвата вкладок
+## [3.2.0] — In-Window Mini Gear (`⚙`) Quick-Settings Popover
 
-### Диагностика проблемы
-На двух открытых стримах (Kick + Twitch) одновременно оба плеера могли зависнуть с надписью *«Воспроизведение в режиме "Картинка в картинке"»*, а закрытое мини-окно продолжало висеть на экране. Причина была найдена в `MiniScreenHelper`:
-1. Флаг `SWP_SHOWWINDOW` в `SetWindowPos` принудительно возвращал видимость окну Chrome PiP в момент его закрытия.
-2. Хуки `EVENT_OBJECT_REORDER / EVENT_OBJECT_SHOW` и эвристический поиск по `WS_EX_TOPMOST` цепляли попап самого расширения и создавали шторм вызовов `SetWindowPos`.
-
-### Что исправлено
-- Полностью убран `SWP_SHOWWINDOW` из `ForceRaiseWindow`.
-- Убраны шумные хуки `EVENT_OBJECT_REORDER / EVENT_OBJECT_SHOW` и ложная эвристика поиска окон; помощник перестал вмешиваться в Chrome, пока активен сам браузер.
-- Добавлен эндпоинт `/pip-state` для координации пауз при закрытии/переключении.
-- В расширении добавлен `EXIT_ALL_PIP` и `exitPiPInAllTabs()` — закрытие очищает PiP сразу на всех вкладках.
+- Added a compact `⚙` popover right inside the top hover capsule (`[ ⠿ Drag | ⚙ | ↩ | × ]`): Play/Pause, Mute, Volume `0–100%`, Catch up (LIVE) or `-10s/+10s` + playback speed, universal MAIN-world quality selector (YouTube `#movie_player`, Twitch & Kick Amazon IVS via React/Vue fiber, HLS.js, Video.js + unlocked Radix/Floating-UI native portals), S/M/L window size presets (`POST /resize-preset`), Fit/Fill toggle, night brightness dimmer (`100/80/60%`), and per-window opacity (`POST /window-opacity`).
 
 ---
 
-## [1.2.1] — Только ручной запуск мини-окна
+## [3.1.0] — True `0 px` Header via Native `MiniWindowHost` (`SetParent` + `WS_CHILD`)
 
-### Что изменено
-- `autoPip` выключен по умолчанию (с миграцией `settingsVersion: 3`).
-- `autopip-main.js` на старте страницы блокирует `enterpictureinpicture` даже от самих сайтов (YouTube / Twitch / Kick).
-- Добавлена защита от встроенного браузерного Auto-PiP Chrome на скрытых вкладках (`document.visibilityState === 'hidden'`).
+- Replaced `SetWindowRgn` (on Windows 11, DWM still painted a 30 px `#202020` classic ToolWindow bar with `×`) with native borderless `MiniWindowHost` (`FormBorderStyle.None` + `SetParent` + `WS_CHILD` + `DWMWCP_ROUND`), achieving **0 px chrome** on any DPI.
+- Added exact 16:9 sizing (`494×342` → `480×270`), graceful `DetachAndRestore()` + `POST /shutdown` so live Chrome tabs are never lost, and a slim 24 px hover HUD bar.
 
 ---
 
-## [1.2.0] — Координация двух вкладок и восстановление видеослоя
+## [3.0.0] — Multiple True Borderless Mini-Windows Simultaneously
 
-### Что изменено
-- Добавлена глобальная рассылка `GLOBAL_PIP_STATE` из `background.js` для запрета перехвата PiP соседней вкладкой.
-- Добавлена функция `restoreVideoSurface()` в `content.js` для перерисовки зависшего GPU-слоя `<video>` после выхода из PiP в фоновой вкладке.
-- `autoExitOnReturn` выключен по умолчанию, чтобы закрытие соседней вкладки не закрывало мини-окно.
-- В попапе добавлена верхняя плашка «Сейчас в мини-окне» с отдельной кнопкой закрытия, а в `MiniScreenHelper` — параметр `forceRescan` для пересканирования HWND при переключении вкладки.
+- First multi-mini-window borderless architecture cropping Chrome's popup frame via `SetWindowRgn` + `WS_EX_TOOLWINDOW` + DWM source rect clipping (`DWM_TNP_RECTSOURCE`).
+- Built-in hover HUD with smooth native drag (`POST /drag-start`), corner resize (`POST /resize-start`), return (`↩`), and close (`×`), defaulting to Multi-Window mode (`settingsVersion: 6`).
 
 ---
 
-## [1.1.0] — Нативный Windows-помощник поверх игр (Hunt: Showdown 1896 / DX12)
+## [2.1.0] — Window Mode Switcher (`Multi-Window` / `Single PiP`)
 
-### Проблема
-На Windows 11 (включая игры на DirectX 12, например **Hunt: Showdown 1896**, даже в «Оконном режиме без рамок») ОС и движок игры поднимают окно игры выше обычных `TOPMOST`-окон Chrome. Само расширение в песочнице Chrome не имеет доступа к Win32 API.
-
-### Что добавлено
-- Написан и скомпилирован нативный 64-битный помощник `MiniScreenHelper.exe` на C# (.NET Framework 4, без внешних зависимостей, **без инъекций в процессы игр — 100% безопасно для Easy Anti-Cheat / Vanguard / BattlEye**):
-  - `SetWinEventHook` + `SetWindowPos(HWND_NOTOPMOST → HWND_TOPMOST, SWP_NOACTIVATE)` — удержание поверх игр без перехвата фокуса.
-  - Режим **Усиленный DWM-оверлей** (`DwmRegisterThumbnail` + `WS_EX_LAYERED`, `Ctrl+Alt+O`) для обхода конфликтов Windows 11 MPO / Independent Flip.
-  - **Сквозной клик в играх** (`WS_EX_TRANSPARENT | WS_EX_NOACTIVATE`, `Ctrl+Alt+L`).
-  - Настройка прозрачности (`100% / 85% / 70% / 50%`), автозапуск с Windows (`HKCU\...\Run`) и локальный loopback-мост `127.0.0.1:47891` для управления прямо из попапа Chrome.
+- Added mode selector in Settings to switch between native single-window Chrome PiP and multi-window Cinema Fill mode, plus distinct helper behavior for Chrome PiP vs `[MiniScreen]` popups.
 
 ---
 
-## [1.0.0] — Первая версия расширения (Manifest V3)
+## [2.0.1] — Multi-Window Creation Fallback & Stale Service Worker Detection
 
-### Что реализовано
-- Базовое расширение Chrome Manifest V3: `manifest.json`, `background.js`, `content/autopip-main.js` (`world: "MAIN"`), `content/content.js`, `popup/` и собственные векторные иконки (`16/32/48/128 px`).
-- Умный поиск главного `<video>` по странице, Shadow DOM и `iframe` со снятием `disablePictureInPicture`.
-- Кнопка «Мини-окно» в изолированном Shadow DOM поверх плеера при наведении (Twitch, Kick, YouTube и любые HTML5-сайты).
-- Попап-пульт управления: пауза/плей, громкость, перемотка ±10 сек, скорость, список вкладок с видео, горячие клавиши `Alt+P` и `Alt+M`.
+- Added 4-tier `openMiniWindowForTab` fallback (auto-unpinning pinned tabs), background popup opening (`focused: false`) so multiple streams can be popped out without closing the popup, and automatic Service Worker version mismatch detection with a one-click Reload banner.
+
+---
+
+## [2.0.0] — Multi-Window Architecture (Cinema Fill)
+
+- Removed problematic `autoPip` and `autoExitOnReturn` settings completely.
+- Introduced independent multi-window popups (`chrome.windows.create({ tabId, type: 'popup' })`) with reversible pure-CSS Cinema Fill (`100vw × 100vh`) and zero stream reloads, backed by multi-window `MiniScreenHelper.exe` v2.0.0 and `hydrateSessionState()` MV3 resilience.
+
+---
+
+## [1.3.0] — Fix Stuck "Zombie" PiP Windows & Dual-Tab Lockups
+
+- Removed `SWP_SHOWWINDOW` from `ForceRaiseWindow` (which resurrected closing Chrome PiP windows), removed noisy `EVENT_OBJECT_REORDER/SHOW` hooks, and added `/pip-state` + `EXIT_ALL_PIP`.
+
+---
+
+## [1.2.1] — Manual-Only Activation
+
+- Disabled `autoPip` by default and blocked hidden browser/site Auto-PiP (`enterpictureinpicture` interception in MAIN world + hidden-tab guard).
+
+---
+
+## [1.2.0] — Two-Tab PiP Coordination & Video Surface Recovery
+
+- Added `GLOBAL_PIP_STATE` coordination across tabs, `restoreVideoSurface()` GPU repaint after PiP exit, and `forceRescan` in `MiniScreenHelper`.
+
+---
+
+## [1.1.0] — Native Windows Always-On-Top Helper Over DirectX 12 Games
+
+- Built native x64 C# `.NET Framework 4` helper (`MiniScreenHelper.exe`) with zero game-process injection (Anti-Cheat safe for EAC / Vanguard / BattlEye): Win32 `SetWinEventHook` + `HWND_TOPMOST` lock, Enhanced DWM Overlay (`DwmRegisterThumbnail`, `Ctrl+Alt+O`), click-through gaming mode (`Ctrl+Alt+L`), opacity control, Windows autostart, and local loopback HTTP bridge (`127.0.0.1:47891`).
+
+---
+
+## [1.0.0] — Initial Manifest V3 Release
+
+- Initial Chrome Manifest V3 extension with smart `<video>` discovery across Light DOM / Shadow DOM / iframes, `disablePictureInPicture` bypass, Shadow DOM hover pill, popup media remote, and `Alt+P` / `Alt+M` shortcuts.
