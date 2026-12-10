@@ -1,53 +1,57 @@
 (() => {
   'use strict';
 
-  if (window.__miniScreenMainLoaded) return;
-  window.__miniScreenMainLoaded = true;
+  const MAIN_VERSION = '3.3.0';
+  if (window.__miniScreenMainVersion === MAIN_VERSION) return;
+  window.__miniScreenMainVersion = MAIN_VERSION;
 
   // =========================================================================
-  // 1. Block Automatic Picture-in-Picture (Manual-Only Policy)
+  // 1. Block Automatic Picture-in-Picture (Manual-Only Policy, install once)
   // =========================================================================
-  const origSetActionHandler =
-    typeof MediaSession !== 'undefined' &&
-    MediaSession.prototype &&
-    typeof MediaSession.prototype.setActionHandler === 'function'
-      ? MediaSession.prototype.setActionHandler
-      : null;
+  if (!window.__miniScreenPipBlocked) {
+    window.__miniScreenPipBlocked = true;
+    const origSetActionHandler =
+      typeof MediaSession !== 'undefined' &&
+      MediaSession.prototype &&
+      typeof MediaSession.prototype.setActionHandler === 'function'
+        ? MediaSession.prototype.setActionHandler
+        : null;
 
-  function clearAutoPipHandler() {
-    if (!origSetActionHandler || !('mediaSession' in navigator)) return;
-    try {
-      origSetActionHandler.call(navigator.mediaSession, 'enterpictureinpicture', null);
-    } catch (_) {}
-  }
-
-  if (origSetActionHandler) {
-    try {
-      MediaSession.prototype.setActionHandler = function (action, handler) {
-        if (action === 'enterpictureinpicture') {
-          return origSetActionHandler.call(this, 'enterpictureinpicture', null);
-        }
-        return origSetActionHandler.call(this, action, handler);
-      };
-    } catch (_) {}
-  }
-
-  const onPlayback = (event) => {
-    const target = event.target;
-    if (target && target.tagName === 'VIDEO') {
+    const clearAutoPipHandler = () => {
+      if (!origSetActionHandler || !('mediaSession' in navigator)) return;
       try {
-        if (target.disablePictureInPicture) target.disablePictureInPicture = false;
-        if (target.hasAttribute('disablepictureinpicture')) {
-          target.removeAttribute('disablepictureinpicture');
-        }
+        origSetActionHandler.call(navigator.mediaSession, 'enterpictureinpicture', null);
       } catch (_) {}
-      clearAutoPipHandler();
-    }
-  };
+    };
 
-  document.addEventListener('play', onPlayback, true);
-  document.addEventListener('playing', onPlayback, true);
-  clearAutoPipHandler();
+    if (origSetActionHandler) {
+      try {
+        MediaSession.prototype.setActionHandler = function (action, handler) {
+          if (action === 'enterpictureinpicture') {
+            return origSetActionHandler.call(this, 'enterpictureinpicture', null);
+          }
+          return origSetActionHandler.call(this, action, handler);
+        };
+      } catch (_) {}
+    }
+
+    const onPlayback = (event) => {
+      const target = event.target;
+      if (target && target.tagName === 'VIDEO') {
+        try {
+          if (target.disablePictureInPicture) target.disablePictureInPicture = false;
+          if (target.hasAttribute('disablepictureinpicture')) {
+            target.removeAttribute('disablepictureinpicture');
+          }
+        } catch (_) {}
+        clearAutoPipHandler();
+      }
+    };
+
+    document.addEventListener('play', onPlayback, true);
+    document.addEventListener('playing', onPlayback, true);
+    clearAutoPipHandler();
+  }
 
   // =========================================================================
   // 2. Universal MAIN-World Video Quality & Player Discovery Bridge
@@ -339,7 +343,7 @@
             levels,
             current,
             actualLabel: YT_LABELS[actual] || resLabel,
-            hasNativeMenu: Boolean(findNativeSettingsButton()),
+            hasNativeMenu: hasLikelyNativeMenu(),
           };
         }
 
@@ -367,7 +371,7 @@
             levels,
             current: isAuto ? 'auto' : curLbl || 'auto',
             actualLabel: curLbl || resLabel,
-            hasNativeMenu: Boolean(findNativeSettingsButton()),
+            hasNativeMenu: hasLikelyNativeMenu(),
           };
         }
 
@@ -391,7 +395,7 @@
             levels,
             current: isAuto ? 'auto' : String(curIdx),
             actualLabel: curLbl || resLabel,
-            hasNativeMenu: Boolean(findNativeSettingsButton()),
+            hasNativeMenu: hasLikelyNativeMenu(),
           };
         }
 
@@ -417,7 +421,7 @@
             levels,
             current: enabledCount === 1 ? singleEnabledId : 'auto',
             actualLabel: resLabel,
-            hasNativeMenu: Boolean(findNativeSettingsButton()),
+            hasNativeMenu: hasLikelyNativeMenu(),
           };
         }
       } catch (_) {}
@@ -429,7 +433,7 @@
       levels: [],
       current: 'auto',
       actualLabel: resLabel,
-      hasNativeMenu: Boolean(findNativeSettingsButton()),
+      hasNativeMenu: hasLikelyNativeMenu(),
     };
   }
 
@@ -514,10 +518,11 @@
       const candidates = document.querySelectorAll(sel);
       for (const el of candidates) {
         if (!el || !el.isConnected) continue;
-        // Prefer buttons inside the video player container
         if (
+          sel.includes('player-settings-button') ||
+          sel.includes('ytp-settings-button') ||
           el.closest(
-            '[data-miniscreen-player], #movie_player, [data-a-target="video-player"], .video-player__container, #video-player, [data-testid="video-player"], .video-js'
+            '[data-miniscreen-player], #movie_player, [data-a-target="video-player"], .video-player__container, .video-player, #video-player, [data-testid="video-player"], .video-js'
           )
         ) {
           return el;
@@ -527,26 +532,60 @@
     return null;
   }
 
-  function openNativeSettingsMenu() {
-    const btn = findNativeSettingsButton();
-    if (!btn) return { ok: false };
-    try {
-      btn.click();
-      // On Twitch, automatically step straight into the Quality submenu if it renders!
-      if (btn.getAttribute('data-a-target') === 'player-settings-button') {
-        setTimeout(() => {
-          const qItem = document.querySelector('button[data-a-target="player-settings-menu-item-quality"]');
-          if (qItem) qItem.click();
-        }, 70);
-      }
-      return { ok: true };
-    } catch (_) {
-      return { ok: false };
-    }
+  function hasLikelyNativeMenu() {
+    if (findNativeSettingsButton()) return true;
+    const h = (location.hostname || '').toLowerCase();
+    return h.endsWith('twitch.tv') || h.endsWith('kick.com') || h.endsWith('youtube.com');
   }
 
-  // Listen for bridge calls from ISOLATED content.js via CustomEvent
-  window.addEventListener('__MS_MAIN_REQ__', (ev) => {
+  function openNativeSettingsMenu() {
+    const wakePlayer = () => {
+      const target =
+        document.querySelector('[data-miniscreen-player], [data-a-target="video-player"], #movie_player, video') ||
+        document.body;
+      if (target) {
+        const r = target.getBoundingClientRect();
+        target.dispatchEvent(
+          new MouseEvent('mousemove', {
+            bubbles: true,
+            clientX: r.left + r.width / 2,
+            clientY: r.top + r.height / 2,
+          })
+        );
+      }
+    };
+
+    const tryClick = () => {
+      const btn = findNativeSettingsButton();
+      if (!btn) return false;
+      try {
+        btn.click();
+        if (btn.getAttribute('data-a-target') === 'player-settings-button') {
+          setTimeout(() => {
+            const qItem = document.querySelector('button[data-a-target="player-settings-menu-item-quality"]');
+            if (qItem) qItem.click();
+          }, 80);
+        }
+        return true;
+      } catch (_) {
+        return false;
+      }
+    };
+
+    wakePlayer();
+    if (tryClick()) return { ok: true };
+    setTimeout(() => {
+      wakePlayer();
+      tryClick();
+    }, 90);
+    return { ok: true };
+  }
+
+  // Upgrade-safe listener registration (replaces older versions cleanly on extension reload!)
+  if (typeof window.__miniScreenMainListener === 'function') {
+    window.removeEventListener('__MS_MAIN_REQ__', window.__miniScreenMainListener);
+  }
+  window.__miniScreenMainListener = (ev) => {
     const detail = ev && ev.detail;
     if (!detail || !detail.reqId || !detail.action) return;
     let result = null;
@@ -566,5 +605,6 @@
         detail: { reqId: detail.reqId, result },
       })
     );
-  });
+  };
+  window.addEventListener('__MS_MAIN_REQ__', window.__miniScreenMainListener);
 })();

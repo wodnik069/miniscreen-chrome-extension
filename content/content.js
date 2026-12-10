@@ -104,8 +104,11 @@
       }
       applySettings();
       if (
-        (inMiniWindow || hoveredVideo) &&
-        (inMiniWindow || (settings.showHoverButton && !siteDisabled && !dismissedForSession))
+        !inMiniWindow &&
+        hoveredVideo &&
+        settings.showHoverButton &&
+        !siteDisabled &&
+        !dismissedForSession
       ) {
         positionHoverButton(hoveredVideo);
       }
@@ -507,6 +510,11 @@
         visibility: hidden !important;
         pointer-events: none !important;
       }
+      html.miniscreen-mini #miniscreen-pip-host:not([data-miniscreen-hud="active"]) {
+        display: none !important;
+        visibility: hidden !important;
+        pointer-events: none !important;
+      }
       html.miniscreen-mini [data-radix-popper-content-wrapper],
       html.miniscreen-mini [data-floating-ui-portal] {
         z-index: 2147483644 !important;
@@ -630,18 +638,35 @@
     return true;
   }
 
+  function removeStaleOverlayHosts() {
+    for (const el of document.querySelectorAll('#miniscreen-pip-host')) {
+      if (el !== overlayHost) {
+        try {
+          el.remove();
+        } catch (_) {}
+      }
+    }
+  }
+
   function enterMiniWindowMode(videoFrameId = 0, miniTag = '[MiniScreen]') {
-    if (window !== window.top) return;
     inMiniWindow = true;
     miniVideoFrameId = typeof videoFrameId === 'number' ? videoFrameId : 0;
     currentMiniTag = miniTag || '[MiniScreen]';
+
+    // Always hide the normal-tab "Мини-окно" hover pill in ALL frames (including iframes!)
+    removeStaleOverlayHosts();
+    hideHoverButton(true);
+    if (hoverPill) hoverPill.style.display = 'none';
+
+    if (window !== window.top) return;
 
     ensureCinemaStyle();
     tagPlayerForCinema();
     document.documentElement.classList.add('miniscreen-mini');
     watchMiniTitle();
     ensureOverlayUI();
-    hideHoverButton(true);
+    removeStaleOverlayHosts();
+    if (hoverPill) hoverPill.style.display = 'none';
     setMiniHudEnabled(true);
     showMiniHud();
 
@@ -669,8 +694,10 @@
   }
 
   function exitMiniWindowMode() {
-    if (window !== window.top) return;
     inMiniWindow = false;
+    if (hoverPill) hoverPill.style.display = '';
+    if (window !== window.top) return;
+
     clearTimeout(metricsDebounceTimer);
     closeMiniGear();
     miniFitMode = 'contain';
@@ -759,8 +786,12 @@
   function ensureOverlayUI() {
     if (overlayHost && overlayHost.isConnected) return;
 
+    // Clean up any orphaned #miniscreen-pip-host left by a prior extension reload
+    removeStaleOverlayHosts();
+
     overlayHost = document.createElement('div');
     overlayHost.id = 'miniscreen-pip-host';
+    overlayHost.setAttribute('data-miniscreen-hud', 'active');
     overlayHost.style.cssText =
       'position:fixed;inset:0;pointer-events:none;z-index:2147483647;margin:0;padding:0;border:0;background:transparent;';
 
@@ -1767,10 +1798,12 @@
 
   function positionHoverButton(video) {
     if (!hoverPill) return;
-    if (document.fullscreenElement) {
+    if (inMiniWindow || document.documentElement.classList.contains('miniscreen-mini') || document.fullscreenElement) {
+      hoverPill.style.display = 'none';
       hideHoverButton(true);
       return;
     }
+    hoverPill.style.display = '';
 
     const pillWidth = hoverPill.offsetWidth || (inMiniWindow ? 168 : 126);
     const pillHeight = hoverPill.offsetHeight || 34;
@@ -1851,10 +1884,14 @@
       return;
     }
 
-    if (inMiniWindow && window === window.top) {
-      ensureOverlayUI();
-      setMiniHudEnabled(true);
-      showMiniHud();
+    if (inMiniWindow || document.documentElement.classList.contains('miniscreen-mini')) {
+      hideHoverButton(true);
+      if (hoverPill) hoverPill.style.display = 'none';
+      if (window === window.top) {
+        ensureOverlayUI();
+        setMiniHudEnabled(true);
+        showMiniHud();
+      }
       return;
     }
 
@@ -2168,15 +2205,13 @@
     return true;
   }
 
-  // Boot
+  // Boot (all frames check mini-window state so iframe players never show the hover pill inside mini-windows)
   loadSettings();
-  if (window === window.top) {
-    try {
-      chrome.runtime.sendMessage({ type: 'GET_TAB_MINI_STATE' }, (res) => {
-        if (chrome.runtime.lastError || !res) return;
-        if (res.inMiniWindow) enterMiniWindowMode(res.videoFrameId || 0, res.miniTag || '[MiniScreen]');
-      });
-    } catch (_) {}
-  }
+  try {
+    chrome.runtime.sendMessage({ type: 'GET_TAB_MINI_STATE' }, (res) => {
+      if (chrome.runtime.lastError || !res) return;
+      if (res.inMiniWindow) enterMiniWindowMode(res.videoFrameId || 0, res.miniTag || '[MiniScreen]');
+    });
+  } catch (_) {}
   scanVideosDebounced();
 })();

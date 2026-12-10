@@ -1287,9 +1287,18 @@ namespace MiniScreenHelper
                 cropT = (int)Math.Round(65.0 * scale);
             }
 
-            int hostW = Math.Max(200, wr.Width - cropL - cropR);
-            int hostH = Math.Max(112, wr.Height - cropT - cropB);
-            Rectangle bounds = new Rectangle(wr.Left + cropL, wr.Top + cropT, hostW, hostH);
+            // Always open at exact 16:9 (480x270) so there are ZERO top/bottom black bars right from open!
+            int hostW = 480;
+            int hostH = 270;
+            Rectangle wa = Screen.FromPoint(new Point(wr.Left + wr.Width / 2, wr.Top + wr.Height / 2)).WorkingArea;
+            int hostX = wr.Left + cropL;
+            int hostY = wr.Top + cropT;
+            if (hostX + hostW > wa.Right - 8) hostX = Math.Max(wa.Left + 8, wa.Right - hostW - 14);
+            if (hostY + hostH > wa.Bottom - 8) hostY = Math.Max(wa.Top + 8, wa.Bottom - hostH - 14);
+            if (hostX < wa.Left) hostX = wa.Left + 8;
+            if (hostY < wa.Top) hostY = wa.Top + 8;
+
+            Rectangle bounds = new Rectangle(hostX, hostY, hostW, hostH);
 
             MiniWindowHost host = new MiniWindowHost(chromeHwnd, tag, cropL, cropT, cropR, cropB, shadowB, bounds);
             if (!host.AttachChild())
@@ -1974,7 +1983,7 @@ namespace MiniScreenHelper
 
                     int count = TotalActiveCount;
                     json = string.Format(
-                        "{{\"ok\":true,\"version\":\"3.2.0\",\"windowCount\":{0},\"hostedCount\":{1},\"pipDetected\":{2},\"topmostLock\":{3},\"dwmOverlayMode\":{4},\"forceDwmLayer\":{5},\"clickThrough\":{6},\"opacityPercent\":{7},\"autostart\":{8},\"raiseCount\":{9}}}",
+                        "{{\"ok\":true,\"version\":\"3.3.0\",\"windowCount\":{0},\"hostedCount\":{1},\"pipDetected\":{2},\"topmostLock\":{3},\"dwmOverlayMode\":{4},\"forceDwmLayer\":{5},\"clickThrough\":{6},\"opacityPercent\":{7},\"autostart\":{8},\"raiseCount\":{9}}}",
                         count,
                         _hosts.Count,
                         count > 0 ? "true" : "false",

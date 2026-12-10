@@ -1,6 +1,6 @@
 'use strict';
 
-const WORKER_VERSION = '3.2.0';
+const WORKER_VERSION = '3.3.0';
 const DEFAULT_SETTINGS = {
   windowMode: 'multi', // 'multi' (несколько безрамочных мини-окон) | 'pip' (1 окно Chrome PiP)
   showHoverButton: true,
@@ -670,14 +670,15 @@ async function sendCinemaMode(tabId, enabled, videoFrameId = 0, miniTag = '[Mini
     miniTag,
   };
   try {
-    await chrome.tabs.sendMessage(tabId, msg, { frameId: 0 });
+    // Send to ALL frames so sub-frame iframes also hide the normal-tab hover pill!
+    await chrome.tabs.sendMessage(tabId, msg);
   } catch (_) {
     try {
       await chrome.scripting.executeScript({
         target: { tabId, allFrames: true },
         files: ['content/content.js'],
       });
-      await chrome.tabs.sendMessage(tabId, msg, { frameId: 0 });
+      await chrome.tabs.sendMessage(tabId, msg);
     } catch (_) {}
   }
 }
