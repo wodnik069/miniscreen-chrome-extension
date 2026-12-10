@@ -1,8 +1,6 @@
 'use strict';
 
 const DEFAULT_SETTINGS = {
-  autoPip: false,
-  autoExitOnReturn: false,
   showHoverButton: true,
   buttonPosition: 'top-center',
   disabledSites: [],
@@ -10,14 +8,16 @@ const DEFAULT_SETTINGS = {
 
 let settings = { ...DEFAULT_SETTINGS };
 let popupState = null;
-let heroTarget = null; // Currently displayed target entry { tabId, frameId, media, title, host, ... }
+let heroTarget = null;
 let feedbackTimer = null;
 
-// DOM elements
 const els = {
   statusBadge: document.getElementById('status-badge'),
   statusText: document.getElementById('status-text'),
   shortcutsBtn: document.getElementById('shortcuts-btn'),
+  miniSummaryBanner: document.getElementById('mini-summary-banner'),
+  miniSummaryText: document.getElementById('mini-summary-text'),
+  returnAllBtn: document.getElementById('return-all-btn'),
   heroEmpty: document.getElementById('hero-empty'),
   heroContent: document.getElementById('hero-content'),
   platformTag: document.getElementById('platform-tag'),
@@ -42,11 +42,9 @@ const els = {
   tabsSection: document.getElementById('tabs-section'),
   tabsCount: document.getElementById('tabs-count'),
   tabsList: document.getElementById('tabs-list'),
-  optAutoPip: document.getElementById('opt-autopip'),
-  optAutoExit: document.getElementById('opt-autoexit'),
   optHoverBtn: document.getElementById('opt-hoverbtn'),
   posRow: document.getElementById('pos-row'),
-  segBtns: Array.from(document.querySelectorAll('.seg-btn')),
+  posBtns: Array.from(document.querySelectorAll('.pos-btn')),
   siteDisableRow: document.getElementById('site-disable-row'),
   siteDisableTitle: document.getElementById('site-disable-title'),
   optSiteDisabled: document.getElementById('opt-site-disabled'),
@@ -60,53 +58,7 @@ const els = {
   hlpAutostart: document.getElementById('hlp-autostart'),
   hlpPinNow: document.getElementById('hlp-pin-now'),
   opBtns: Array.from(document.querySelectorAll('.op-btn')),
-  otherPipBanner: document.getElementById('other-pip-banner'),
-  otherPipTitle: document.getElementById('other-pip-title'),
-  otherPipClose: document.getElementById('other-pip-close'),
 };
-
-// Self-contained synchronous PiP toggle injected directly from popup button click
-function injectedTogglePiPFromPopup() {
-  if (typeof window.__miniScreenTriggerFromGesture === 'function') {
-    return window.__miniScreenTriggerFromGesture();
-  }
-  if (!document.pictureInPictureEnabled) {
-    return { ok: false, reason: 'unsupported', hadVideo: false };
-  }
-  if (document.pictureInPictureElement) {
-    return document
-      .exitPictureInPicture()
-      .then(() => ({ ok: true, action: 'exited', hadVideo: true }))
-      .catch((err) => ({ ok: false, reason: err.name, message: err.message, hadVideo: true }));
-  }
-
-  const videos = Array.from(document.querySelectorAll('video')).filter((v) => {
-    const r = v.getBoundingClientRect();
-    return v.readyState >= 1 && r.width >= 60 && r.height >= 40;
-  });
-  if (!videos.length) {
-    return { ok: false, reason: 'no-video', hadVideo: false };
-  }
-
-  videos.sort((a, b) => {
-    const score = (v) => {
-      const r = v.getBoundingClientRect();
-      return (!v.paused && !v.ended ? 1e7 : 0) + (!v.muted && v.volume > 0 ? 5e6 : 0) + r.width * r.height;
-    };
-    return score(b) - score(a);
-  });
-
-  const video = videos[0];
-  try {
-    video.disablePictureInPicture = false;
-    video.removeAttribute('disablepictureinpicture');
-  } catch (_) {}
-
-  return video
-    .requestPictureInPicture()
-    .then(() => ({ ok: true, action: 'entered', hadVideo: true }))
-    .catch((err) => ({ ok: false, reason: err.name, message: err.message, hadVideo: true }));
-}
 
 function showFeedback(text, isError = false) {
   clearTimeout(feedbackTimer);
@@ -128,6 +80,15 @@ function getPlatformMeta(host) {
   return { name: h || 'Видео', cls: '' };
 }
 
+function getScreenHint() {
+  return {
+    availLeft: typeof window.screen.availLeft === 'number' ? window.screen.availLeft : 0,
+    availTop: typeof window.screen.availTop === 'number' ? window.screen.availTop : 0,
+    availWidth: window.screen.availWidth || window.screen.width || 1920,
+    availHeight: window.screen.availHeight || window.screen.height || 1040,
+  };
+}
+
 function renderHero(entry) {
   heroTarget = entry;
   if (!entry || !entry.media) {
@@ -144,39 +105,29 @@ function renderHero(entry) {
   els.platformTag.textContent = plat.name;
   els.platformTag.className = `platform-tag ${plat.cls}`.trim();
   els.liveTag.classList.toggle('hidden', !m.isLive);
-  els.pipTag.classList.toggle('hidden', !m.inPiP);
+  els.pipTag.classList.toggle('hidden', !entry.inMiniWindow);
 
   els.videoTitle.textContent = entry.title || plat.name;
   els.videoTitle.title = entry.title || '';
 
-  // Primary CTA button
-  const otherTabInPip = Boolean(
-    popupState && popupState.activePip && popupState.activePip.tabId !== entry.tabId
-  );
-  els.primaryPipBtn.classList.toggle('is-active', Boolean(m.inPiP));
-  els.primaryPipLabel.textContent = m.inPiP
-    ? 'Закрыть мини-окно'
-    : otherTabInPip
-    ? 'Переключить мини-окно сюда'
+  els.primaryPipBtn.classList.toggle('is-active', Boolean(entry.inMiniWindow));
+  els.primaryPipLabel.textContent = entry.inMiniWindow
+    ? 'Вернуть во вкладку'
     : 'Открыть в мини-окне';
 
-  // Play / pause
   els.iconPlay.classList.toggle('hidden', Boolean(m.playing));
   els.iconPause.classList.toggle('hidden', !m.playing);
 
-  // Seek & Speed hidden on live streams
   els.ctrlBack.classList.toggle('hidden', Boolean(m.isLive));
   els.ctrlFwd.classList.toggle('hidden', Boolean(m.isLive));
   els.speedRow.classList.toggle('hidden', Boolean(m.isLive));
 
-  // Mute & Volume
   els.iconVol.classList.toggle('hidden', Boolean(m.muted));
   els.iconMuted.classList.toggle('hidden', !m.muted);
   const vol = m.muted ? 0 : typeof m.volume === 'number' ? m.volume : 100;
   els.ctrlVolume.value = String(vol);
   els.volumeVal.textContent = `${vol}%`;
 
-  // Active speed pill
   const currentRate = Number(m.playbackRate || 1);
   for (const btn of els.speedPills) {
     const r = Number(btn.dataset.rate);
@@ -220,7 +171,7 @@ function renderOtherTabs(state) {
     const host = document.createElement('div');
     host.className = 'tab-host';
     const plat = getPlatformMeta(item.host);
-    host.textContent = `${plat.name}${item.media.isLive ? ' • LIVE' : ''}${item.media.playing ? ' • играет' : ' • пауза'}`;
+    host.textContent = `${plat.name}${item.inMiniWindow ? ' • В МИНИ-ОКНЕ' : ''}${item.media.isLive ? ' • LIVE' : ''}${item.media.playing ? ' • играет' : ' • пауза'}`;
 
     info.appendChild(name);
     info.appendChild(host);
@@ -240,49 +191,56 @@ function renderOtherTabs(state) {
       sendMediaControl(item, 'muteToggle');
     });
 
-    const pipBtn = document.createElement('button');
-    pipBtn.type = 'button';
-    pipBtn.className = 'mini-btn accent';
-    pipBtn.textContent = item.media.inPiP ? 'Закрыть' : 'Мини-окно';
-    pipBtn.addEventListener('click', () => {
-      // Trigger SYNCHRONOUSLY inside click handler to preserve gesture!
-      triggerPiPOnTarget(item);
+    const toggleBtn = document.createElement('button');
+    toggleBtn.type = 'button';
+    toggleBtn.className = item.inMiniWindow ? 'mini-btn danger-btn' : 'mini-btn accent';
+    toggleBtn.textContent = item.inMiniWindow ? 'Вернуть' : '+ Мини-окно';
+    toggleBtn.addEventListener('click', () => {
+      toggleMiniWindowTarget(item, true);
     });
 
     actions.appendChild(muteBtn);
-    actions.appendChild(pipBtn);
+    actions.appendChild(toggleBtn);
     row.appendChild(actions);
     els.tabsList.appendChild(row);
   }
 }
 
 function renderHeaderStatus(state) {
-  if (state && state.activePip) {
+  const openCount = (state && state.activeMiniWindows && state.activeMiniWindows.length) || 0;
+
+  if (openCount > 0) {
     els.statusBadge.classList.add('active');
-    els.statusText.textContent = 'Мини-окно активно';
+    els.statusText.textContent =
+      openCount === 1 ? 'Открыто мини-окно: 1' : `Открыто мини-окон: ${openCount}`;
+    els.miniSummaryText.textContent =
+      openCount === 1
+        ? state.activeMiniWindows[0].title || '1 окно'
+        : `Открыто одновременно: ${openCount}`;
+    els.miniSummaryBanner.classList.remove('hidden');
   } else if (state && state.mediaTabs && state.mediaTabs.length > 0) {
     els.statusBadge.classList.remove('active');
     els.statusText.textContent = `Найдено видео: ${state.mediaTabs.length}`;
+    els.miniSummaryBanner.classList.add('hidden');
   } else {
     els.statusBadge.classList.remove('active');
     els.statusText.textContent = 'Готов к работе';
+    els.miniSummaryBanner.classList.add('hidden');
   }
 }
 
 function renderSettingsUI() {
-  els.optAutoPip.checked = Boolean(settings.autoPip);
-  els.optAutoExit.checked = Boolean(settings.autoExitOnReturn);
   els.optHoverBtn.checked = Boolean(settings.showHoverButton);
   els.posRow.classList.toggle('hidden', !settings.showHoverButton);
 
-  for (const btn of els.segBtns) {
+  for (const btn of els.posBtns) {
     btn.classList.toggle('active', btn.dataset.pos === settings.buttonPosition);
   }
 
   const host = popupState && popupState.activeTab && popupState.activeTab.host;
   if (host) {
     els.siteDisableRow.classList.remove('hidden');
-    els.siteDisableTitle.textContent = `Отключить на ${host}`;
+    els.siteDisableTitle.textContent = `Отключить кнопку на ${host}`;
     const list = Array.isArray(settings.disabledSites) ? settings.disabledSites : [];
     els.optSiteDisabled.checked = list.includes(host);
   } else {
@@ -296,85 +254,29 @@ function saveSettings(patch) {
   renderSettingsUI();
 }
 
-// CRITICAL: No `await` before chrome.scripting.executeScript so Chrome preserves
-// transient user activation from the popup button click!
-function triggerPiPOnTarget(entry) {
+function toggleMiniWindowTarget(entry, fromList = false) {
   if (!entry || !entry.tabId) return;
 
-  // Exiting PiP closes ALL PiP across all tabs cleanly so no ghost window stays open
-  if (entry.media && entry.media.inPiP) {
-    chrome.runtime.sendMessage({ type: 'EXIT_ALL_PIP' }, () => {
-      showFeedback('Мини-окно закрыто');
-      refreshPopupState();
-      refreshHelperStatus();
-    });
-    return;
-  }
+  const msg = entry.inMiniWindow
+    ? { type: 'RETURN_MINI_WINDOW', tabId: entry.tabId, focusReturned: !fromList }
+    : {
+        type: 'TOGGLE_MINI_WINDOW',
+        tabId: entry.tabId,
+        frameId: entry.frameId,
+        screenHint: getScreenHint(),
+      };
 
-  // If another tab currently holds PiP, tell background + helper to cleanly release it
-  // (non-blocking so we do NOT lose user activation before executeScript!)
-  if (popupState && popupState.activePip && popupState.activePip.tabId !== entry.tabId) {
-    chrome.runtime.sendMessage({ type: 'EXIT_OTHER_TABS_PIP', keepTabId: entry.tabId });
-  }
-
-  const isCurrentTab =
-    popupState && popupState.activeTab && popupState.activeTab.tabId === entry.tabId;
-
-  const target =
-    typeof entry.frameId === 'number'
-      ? { tabId: entry.tabId, frameIds: [entry.frameId] }
-      : { tabId: entry.tabId, allFrames: true };
-
-  // Call executeScript IMMEDIATELY on the first synchronous tick!
-  chrome.scripting
-    .executeScript({
-      target,
-      func: injectedTogglePiPFromPopup,
-    })
-    .then((results) => {
-      const res = results && results.find((r) => r && r.result)?.result;
-      if (res && res.ok) {
-        showFeedback(res.action === 'exited' ? 'Мини-окно закрыто' : 'Мини-окно открыто поверх всех окон!');
-        refreshPopupState();
-        refreshHelperStatus();
-        return;
-      }
-
-      // If target is a background tab or Chrome requires a direct click on the page
-      if (!isCurrentTab) {
-        chrome.runtime.sendMessage(
-          {
-            type: 'FOCUS_TAB_AND_PROMPT',
-            tabId: entry.tabId,
-            windowId: entry.windowId,
-            frameId: entry.frameId,
-          },
-          () => window.close()
-        );
-      } else if (res && (res.promptShown || res.reason === 'NotAllowedError')) {
-        window.close();
-      } else {
-        showFeedback(
-          (res && res.message) || 'Не удалось открыть мини-окно — нажмите кнопку поверх видео.',
-          true
-        );
-      }
-    })
-    .catch(() => {
-      if (!isCurrentTab) {
-        chrome.runtime.sendMessage(
-          {
-            type: 'FOCUS_TAB_AND_PROMPT',
-            tabId: entry.tabId,
-            windowId: entry.windowId,
-            frameId: entry.frameId,
-          },
-          () => window.close()
-        );
-      } else {
-        showFeedback('Не удалось получить доступ к видео на этой вкладке.', true);
-      }
-    });
+  chrome.runtime.sendMessage(msg, (res) => {
+    if (chrome.runtime.lastError || !res || !res.ok) {
+      showFeedback((res && res.message) || 'Не удалось переключить мини-окно', true);
+      return;
+    }
+    showFeedback(
+      res.action === 'returned' ? 'Вкладка возвращена обратно' : 'Мини-окно открыто!'
+    );
+    refreshPopupState();
+    setTimeout(refreshHelperStatus, 250);
+  });
 }
 
 function sendMediaControl(entry, action, value) {
@@ -389,7 +291,7 @@ function sendMediaControl(entry, action, value) {
     },
     (res) => {
       if (res && res.media && heroTarget && heroTarget.tabId === entry.tabId) {
-        heroTarget = { ...heroTarget, media: res.media };
+        heroTarget = { ...heroTarget, media: { ...res.media, inMiniWindow: heroTarget.inMiniWindow } };
         renderHero(heroTarget);
       } else {
         refreshPopupState();
@@ -404,21 +306,11 @@ function refreshPopupState() {
     popupState = state;
     renderHeaderStatus(state);
 
-    // Choose Hero target: active tab video first, else active PiP video, else first media tab
     const primary =
       state.activeTabMedia ||
-      state.activePip ||
+      (state.activeMiniWindows && state.activeMiniWindows[0]) ||
       (state.mediaTabs && state.mediaTabs[0]) ||
       null;
-
-    // Show separate quick-close banner if another tab owns the active PiP while viewing this video tab
-    if (state.activePip && primary && state.activePip.tabId !== primary.tabId) {
-      els.otherPipTitle.textContent = state.activePip.title || state.activePip.host || 'Другая вкладка';
-      els.otherPipTitle.title = state.activePip.title || '';
-      els.otherPipBanner.classList.remove('hidden');
-    } else {
-      els.otherPipBanner.classList.add('hidden');
-    }
 
     renderHero(primary);
     renderOtherTabs(state);
@@ -426,21 +318,63 @@ function refreshPopupState() {
   });
 }
 
+function renderHelperUI(status) {
+  if (!status || !status.online) {
+    els.helperPill.textContent = 'Не запущен';
+    els.helperPill.className = 'helper-pill offline';
+    els.helperOffline.classList.remove('hidden');
+    els.helperOnline.classList.add('hidden');
+    return;
+  }
+
+  const count = Number(status.windowCount || (status.pipDetected ? 1 : 0));
+  els.helperPill.textContent = count > 0 ? `Активен • окон: ${count}` : 'Активен';
+  els.helperPill.className = 'helper-pill online';
+  els.helperOffline.classList.add('hidden');
+  els.helperOnline.classList.remove('hidden');
+
+  els.hlpTopmost.checked = Boolean(status.topmostLock);
+  els.hlpDwm.checked = Boolean(status.dwmOverlayMode);
+  els.hlpClickThrough.checked = Boolean(status.clickThrough);
+  els.hlpAutostart.checked = Boolean(status.autostart);
+
+  const curOp = Number(status.opacityPercent || 100);
+  for (const btn of els.opBtns) {
+    btn.classList.toggle('active', Number(btn.dataset.op) === curOp);
+  }
+}
+
+function refreshHelperStatus() {
+  chrome.runtime.sendMessage({ type: 'HELPER_GET_STATUS' }, (res) => {
+    if (chrome.runtime.lastError) {
+      renderHelperUI({ online: false });
+      return;
+    }
+    renderHelperUI(res);
+  });
+}
+
+function updateHelperConfig(payload) {
+  chrome.runtime.sendMessage({ type: 'HELPER_SET_CONFIG', payload }, (res) => {
+    if (!chrome.runtime.lastError) renderHelperUI(res);
+  });
+}
+
 // =========================================================================
 // Event Listeners
 // =========================================================================
 
-els.otherPipClose.addEventListener('click', () => {
-  chrome.runtime.sendMessage({ type: 'EXIT_ALL_PIP' }, () => {
-    showFeedback('Мини-окно закрыто');
+els.returnAllBtn.addEventListener('click', () => {
+  chrome.runtime.sendMessage({ type: 'RETURN_ALL_MINI_WINDOWS' }, () => {
+    showFeedback('Все мини-окна возвращены во вкладки');
     refreshPopupState();
-    refreshHelperStatus();
+    setTimeout(refreshHelperStatus, 250);
   });
 });
 
 els.primaryPipBtn.addEventListener('click', () => {
   if (!heroTarget) return;
-  triggerPiPOnTarget(heroTarget);
+  toggleMiniWindowTarget(heroTarget);
 });
 
 els.ctrlPlay.addEventListener('click', () => {
@@ -478,19 +412,11 @@ for (const pill of els.speedPills) {
   });
 }
 
-els.optAutoPip.addEventListener('change', () => {
-  saveSettings({ autoPip: els.optAutoPip.checked });
-});
-
-els.optAutoExit.addEventListener('change', () => {
-  saveSettings({ autoExitOnReturn: els.optAutoExit.checked });
-});
-
 els.optHoverBtn.addEventListener('change', () => {
   saveSettings({ showHoverButton: els.optHoverBtn.checked });
 });
 
-for (const btn of els.segBtns) {
+for (const btn of els.posBtns) {
   btn.addEventListener('click', () => {
     saveSettings({ buttonPosition: btn.dataset.pos });
   });
@@ -500,58 +426,14 @@ els.optSiteDisabled.addEventListener('change', () => {
   const host = popupState && popupState.activeTab && popupState.activeTab.host;
   if (!host) return;
   const set = new Set(Array.isArray(settings.disabledSites) ? settings.disabledSites : []);
-  if (els.optSiteDisabled.checked) {
-    set.add(host);
-  } else {
-    set.delete(host);
-  }
+  if (els.optSiteDisabled.checked) set.add(host);
+  else set.delete(host);
   saveSettings({ disabledSites: Array.from(set) });
 });
 
 els.shortcutsBtn.addEventListener('click', () => {
   chrome.tabs.create({ url: 'chrome://extensions/shortcuts' });
 });
-
-function renderHelperUI(status) {
-  if (!status || !status.online) {
-    els.helperPill.textContent = 'Не запущен';
-    els.helperPill.className = 'helper-pill offline';
-    els.helperOffline.classList.remove('hidden');
-    els.helperOnline.classList.add('hidden');
-    return;
-  }
-
-  els.helperPill.textContent = status.pipDetected ? 'Активен • PiP захвачен' : 'Активен';
-  els.helperPill.className = 'helper-pill online';
-  els.helperOffline.classList.add('hidden');
-  els.helperOnline.classList.remove('hidden');
-
-  els.hlpTopmost.checked = Boolean(status.topmostLock);
-  els.hlpDwm.checked = Boolean(status.dwmOverlayMode);
-  els.hlpClickThrough.checked = Boolean(status.clickThrough);
-  els.hlpAutostart.checked = Boolean(status.autostart);
-
-  const curOp = Number(status.opacityPercent || 100);
-  for (const btn of els.opBtns) {
-    btn.classList.toggle('active', Number(btn.dataset.op) === curOp);
-  }
-}
-
-function refreshHelperStatus() {
-  chrome.runtime.sendMessage({ type: 'HELPER_GET_STATUS' }, (res) => {
-    if (chrome.runtime.lastError) {
-      renderHelperUI({ online: false });
-      return;
-    }
-    renderHelperUI(res);
-  });
-}
-
-function updateHelperConfig(payload) {
-  chrome.runtime.sendMessage({ type: 'HELPER_SET_CONFIG', payload }, (res) => {
-    if (!chrome.runtime.lastError) renderHelperUI(res);
-  });
-}
 
 els.helperRetryBtn.addEventListener('click', () => {
   els.helperPill.textContent = 'Проверка...';
@@ -589,7 +471,7 @@ els.hlpPinNow.addEventListener('click', () => {
   chrome.runtime.sendMessage({ type: 'HELPER_PIN_NOW' }, (res) => {
     if (!chrome.runtime.lastError) {
       renderHelperUI(res);
-      showFeedback('Сигнал «Поднять поверх игры» отправлен!');
+      showFeedback('Все мини-окна подняты поверх!');
     }
   });
 });

@@ -1,24 +1,21 @@
 'use strict';
 
 const DEFAULT_SETTINGS = {
-  autoPip: false,
-  autoExitOnReturn: false,
   showHoverButton: true,
   buttonPosition: 'top-center',
   disabledSites: [],
-  settingsVersion: 3,
+  settingsVersion: 4,
 };
 
 const HELPER_URL = 'http://127.0.0.1:47891';
+const MINI_WIN_WIDTH = 480;
+const MINI_WIN_HEIGHT = 296;
 
 async function helperRequest(path, method = 'GET', bodyObj = null) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 700);
   try {
-    const opts = {
-      method,
-      signal: controller.signal,
-    };
+    const opts = { method, signal: controller.signal };
     if (bodyObj !== null) {
       opts.headers = { 'Content-Type': 'application/json' };
       opts.body = JSON.stringify(bodyObj);
@@ -34,135 +31,29 @@ async function helperRequest(path, method = 'GET', bodyObj = null) {
   }
 }
 
-function notifyHelperPinNow(forceRescan = false) {
-  helperRequest('/pin-now', 'POST', { forceRescan: Boolean(forceRescan) }).catch(() => {});
-}
-
-function notifyHelperPipState(payload) {
+function notifyHelperState(payload) {
   helperRequest('/pip-state', 'POST', payload || {}).catch(() => {});
 }
 
-// Guarantees NO stale or duplicate document.pictureInPictureElement remains in other tabs
-async function exitPiPInAllTabs(excludeTabId = null) {
-  try {
-    const tabs = await chrome.tabs.query({ url: ['http://*/*', 'https://*/*'] });
-    await Promise.all(
-      tabs
-        .filter((t) => t.id && t.id !== excludeTabId)
-        .map((t) =>
-          chrome.scripting
-            .executeScript({
-              target: { tabId: t.id, allFrames: true },
-              func: () => {
-                if (document.pictureInPictureElement) {
-                  const vid = document.pictureInPictureElement;
-                  return document
-                    .exitPictureInPicture()
-                    .then(() => {
-                      if (typeof window.__miniScreenForceRestoreAfterExit === 'function') {
-                        window.__miniScreenForceRestoreAfterExit(vid);
-                      }
-                      return true;
-                    })
-                    .catch(() => false);
-                }
-                return false;
-              },
-            })
-            .catch(() => {})
-        )
-    );
-  } catch (_) {}
-}
+// Tracks ALL simultaneously open MiniScreen floating windows:
+// tabId -> { tabId, windowId, originWindowId, frameId, openedAt }
+const miniWindows = new Map();
+const tabBestFrame = new Map(); // tabId -> { frameId, playing, updatedAt }
 
-// In-memory cache synced with chrome.storage.session so synchronous handlers
-// (like chrome.commands & chrome.contextMenus) never await before executeScript.
-let activePipTarget = null; // { tabId, frameId } | null
-let globalSuppressAutoPipUntil = 0;
-const tabBestFrame = new Map(); // tabId -> { frameId, playing, inPiP, updatedAt }
-
-function hydrateSessionState() {
+function persistSessionState() {
   if (!chrome.storage || !chrome.storage.session) return;
-  chrome.storage.session.get(['activePipTarget', 'tabBestFrames'], (data) => {
-    if (chrome.runtime.lastError || !data) return;
-    if (data.activePipTarget) {
-      activePipTarget = data.activePipTarget;
-      updateBadge(true);
-    }
-    if (data.tabBestFrames && typeof data.tabBestFrames === 'object') {
-      for (const [k, v] of Object.entries(data.tabBestFrames)) {
-        const id = Number(k);
-        if (Number.isFinite(id) && v && typeof v.frameId === 'number') {
-          tabBestFrame.set(id, v);
-        }
-      }
-    }
-  });
+  const mw = {};
+  for (const [k, v] of miniWindows.entries()) mw[String(k)] = v;
+  const bf = {};
+  for (const [k, v] of tabBestFrame.entries()) bf[String(k)] = v;
+  chrome.storage.session.set({ miniWindows: mw, tabBestFrames: bf }).catch(() => {});
 }
 
-function persistTabBestFrames() {
-  if (!chrome.storage || !chrome.storage.session) return;
-  const obj = {};
-  for (const [k, v] of tabBestFrame.entries()) {
-    obj[String(k)] = v;
-  }
-  chrome.storage.session.set({ tabBestFrames: obj }).catch(() => {});
-}
-
-function broadcastGlobalPipState(extraSuppressMs = 0) {
-  if (extraSuppressMs > 0) {
-    globalSuppressAutoPipUntil = Math.max(globalSuppressAutoPipUntil, Date.now() + extraSuppressMs);
-  }
-  const pipTabId = activePipTarget ? activePipTarget.tabId : null;
-  chrome.tabs
-    .query({ url: ['http://*/*', 'https://*/*'] })
-    .then((tabs) => {
-      for (const tab of tabs) {
-        if (!tab.id) continue;
-        chrome.tabs
-          .sendMessage(
-            tab.id,
-            {
-              type: 'GLOBAL_PIP_STATE',
-              pipActive: Boolean(pipTabId),
-              ownedByOtherTab: Boolean(pipTabId && tab.id !== pipTabId),
-              suppressAutoPipUntil: globalSuppressAutoPipUntil,
-            },
-            { frameId: 0 }
-          )
-          .catch(() => {});
-      }
-    })
-    .catch(() => {});
-}
-
-function savePipTarget(target) {
-  const prev = activePipTarget;
-  const switchedTabs = Boolean(prev && target && prev.tabId !== target.tabId);
-  activePipTarget = target;
-  updateBadge(Boolean(target));
-  if (chrome.storage && chrome.storage.session) {
-    chrome.storage.session.set({ activePipTarget: target || null }).catch(() => {});
-  }
-
-  broadcastGlobalPipState(switchedTabs ? 1200 : 0);
-
-  // If PiP moved from Tab 1 to Tab 2, ensure Tab 1 restores its in-page video cleanly
-  if (switchedTabs && prev && prev.tabId) {
-    chrome.tabs
-      .sendMessage(
-        prev.tabId,
-        { type: 'RESTORE_AFTER_PIP_HANDOFF' },
-        typeof prev.frameId === 'number' ? { frameId: prev.frameId } : undefined
-      )
-      .catch(() => {});
-  }
-}
-
-function updateBadge(isActive) {
+function updateBadge() {
   try {
-    if (isActive) {
-      chrome.action.setBadgeText({ text: 'PiP' });
+    const count = miniWindows.size;
+    if (count > 0) {
+      chrome.action.setBadgeText({ text: count > 1 ? String(count) : 'ON' });
       chrome.action.setBadgeBackgroundColor({ color: '#7c3aed' });
       if (chrome.action.setBadgeTextColor) {
         chrome.action.setBadgeTextColor({ color: '#ffffff' });
@@ -170,137 +61,353 @@ function updateBadge(isActive) {
     } else {
       chrome.action.setBadgeText({ text: '' });
     }
-  } catch (_) {
-    // Ignore
-  }
+  } catch (_) {}
 }
 
-// Self-contained function injected into target page frames on user gesture.
-// Calls content.js synchronous trigger if present, otherwise runs direct PiP fallback.
-function injectedTogglePiP() {
-  if (typeof window.__miniScreenTriggerFromGesture === 'function') {
-    return window.__miniScreenTriggerFromGesture();
-  }
+let sessionReadyPromise = null;
 
-  if (!document.pictureInPictureEnabled) {
-    return { ok: false, reason: 'unsupported', hadVideo: false };
-  }
-
-  if (document.pictureInPictureElement) {
-    return document
-      .exitPictureInPicture()
-      .then(() => ({ ok: true, action: 'exited', hadVideo: true }))
-      .catch((err) => ({ ok: false, reason: err.name, message: err.message, hadVideo: true }));
-  }
-
-  const collect = (root, list = []) => {
-    try {
-      for (const v of root.querySelectorAll('video')) list.push(v);
-      for (const el of root.querySelectorAll('*')) {
-        if (el.shadowRoot) collect(el.shadowRoot, list);
+function hydrateSessionState() {
+  if (sessionReadyPromise) return sessionReadyPromise;
+  sessionReadyPromise = new Promise((resolve) => {
+    if (!chrome.storage || !chrome.storage.session) {
+      resolve();
+      return;
+    }
+    chrome.storage.session.get(['miniWindows', 'tabBestFrames'], async (data) => {
+      if (chrome.runtime.lastError || !data) {
+        resolve();
+        return;
       }
-    } catch (_) {}
-    return list;
-  };
 
-  const videos = collect(document).filter((v) => {
-    const r = v.getBoundingClientRect();
-    return v.readyState >= 1 && r.width >= 60 && r.height >= 40;
+      if (data.tabBestFrames && typeof data.tabBestFrames === 'object') {
+        for (const [k, v] of Object.entries(data.tabBestFrames)) {
+          const id = Number(k);
+          if (Number.isFinite(id) && v && typeof v.frameId === 'number') {
+            tabBestFrame.set(id, v);
+          }
+        }
+      }
+
+      if (data.miniWindows && typeof data.miniWindows === 'object') {
+        for (const [k, v] of Object.entries(data.miniWindows)) {
+          const tabId = Number(k);
+          if (!Number.isFinite(tabId) || !v) continue;
+          try {
+            const tab = await chrome.tabs.get(tabId);
+            if (tab && tab.windowId === v.windowId) {
+              miniWindows.set(tabId, v);
+            }
+          } catch (_) {
+            // Tab no longer exists
+          }
+        }
+      }
+
+      // Also recover any open [MiniScreen] popup windows even if session storage was reset
+      try {
+        const popups = await chrome.windows.getAll({ populate: true, windowTypes: ['popup'] });
+        for (const win of popups) {
+          for (const t of win.tabs || []) {
+            if (t.id && typeof t.title === 'string' && t.title.startsWith('[MiniScreen]')) {
+              if (!miniWindows.has(t.id)) {
+                miniWindows.set(t.id, {
+                  tabId: t.id,
+                  windowId: win.id,
+                  originWindowId: null,
+                  frameId: 0,
+                  openedAt: Date.now(),
+                });
+              }
+            }
+          }
+        }
+      } catch (_) {}
+
+      updateBadge();
+      persistSessionState();
+      resolve();
+    });
   });
-
-  if (videos.length === 0) {
-    return { ok: false, reason: 'no-video', hadVideo: false };
-  }
-
-  const score = (v) => {
-    const r = v.getBoundingClientRect();
-    return (
-      (!v.paused && !v.ended ? 1e7 : 0) +
-      (!v.muted && v.volume > 0 ? 5e6 : 0) +
-      r.width * r.height
-    );
-  };
-  videos.sort((a, b) => score(b) - score(a));
-
-  const target = videos[0];
-  try {
-    target.disablePictureInPicture = false;
-    target.removeAttribute('disablepictureinpicture');
-  } catch (_) {}
-
-  return target
-    .requestPictureInPicture()
-    .then(() => ({ ok: true, action: 'entered', hadVideo: true }))
-    .catch((err) => ({ ok: false, reason: err.name, message: err.message, hadVideo: true }));
+  return sessionReadyPromise;
 }
 
 function isInjectableUrl(url) {
   return typeof url === 'string' && /^https?:\/\//i.test(url);
 }
 
-// Trigger PiP synchronously inside a user gesture handler (commands / contextMenus)
-function triggerPiPSynchronously(tabId, preferredFrameId) {
-  if (!tabId) return;
+// Compute smart non-overlapping corner coordinates for 1st, 2nd, 3rd, 4th... mini-windows
+async function computeNextWindowBounds(screenHint) {
+  let availLeft = 0;
+  let availTop = 0;
+  let availWidth = 1920;
+  let availHeight = 1040;
 
-  // Non-blocking: tell Windows helper to pause briefly if switching from another PiP tab
-  if (activePipTarget && activePipTarget.tabId !== tabId) {
-    notifyHelperPipState({ switching: true });
+  if (screenHint && screenHint.availWidth > 400 && screenHint.availHeight > 300) {
+    availLeft = Math.round(screenHint.availLeft || 0);
+    availTop = Math.round(screenHint.availTop || 0);
+    availWidth = Math.round(screenHint.availWidth);
+    availHeight = Math.round(screenHint.availHeight);
+  } else {
+    try {
+      const curWin = await chrome.windows.getLastFocused();
+      if (curWin && curWin.width && curWin.height) {
+        availLeft = curWin.left || 0;
+        availTop = curWin.top || 0;
+        availWidth = Math.max(curWin.width, 1280);
+        availHeight = Math.max(curWin.height, 720);
+      }
+    } catch (_) {}
   }
 
-  const known = tabBestFrame.get(tabId);
-  const frameId =
-    typeof preferredFrameId === 'number' && preferredFrameId >= 0
-      ? preferredFrameId
-      : known && typeof known.frameId === 'number'
-      ? known.frameId
-      : null;
+  const slot = miniWindows.size % 4;
+  const pad = 18;
+  const cascade = Math.floor(miniWindows.size / 4) * 28;
 
-  const target =
-    frameId !== null ? { tabId, frameIds: [frameId] } : { tabId, allFrames: true };
+  const positions = [
+    // 1st window: bottom-right
+    {
+      left: availLeft + availWidth - MINI_WIN_WIDTH - pad - cascade,
+      top: availTop + availHeight - MINI_WIN_HEIGHT - pad - cascade,
+    },
+    // 2nd window: top-right
+    {
+      left: availLeft + availWidth - MINI_WIN_WIDTH - pad - cascade,
+      top: availTop + pad + 32 + cascade,
+    },
+    // 3rd window: bottom-left
+    {
+      left: availLeft + pad + cascade,
+      top: availTop + availHeight - MINI_WIN_HEIGHT - pad - cascade,
+    },
+    // 4th window: top-left
+    {
+      left: availLeft + pad + cascade,
+      top: availTop + pad + 32 + cascade,
+    },
+  ];
 
-  chrome.scripting
+  const pos = positions[slot];
+  return {
+    left: Math.max(availLeft, Math.round(pos.left)),
+    top: Math.max(availTop, Math.round(pos.top)),
+    width: MINI_WIN_WIDTH,
+    height: MINI_WIN_HEIGHT,
+  };
+}
+
+// Pop a tab out into its OWN independent floating MiniScreen window (zero reload!)
+async function openMiniWindowForTab(tabId, frameId = 0, screenHint = null) {
+  await hydrateSessionState();
+  if (!tabId) return { ok: false, message: 'Вкладка не найдена' };
+
+  // If already in a mini-window, just focus/raise it cleanly
+  if (miniWindows.has(tabId)) {
+    const existing = miniWindows.get(tabId);
+    try {
+      await chrome.windows.update(existing.windowId, { focused: true });
+      notifyHelperState({ active: true });
+      return { ok: true, action: 'focused', windowId: existing.windowId };
+    } catch (_) {
+      miniWindows.delete(tabId);
+    }
+  }
+
+  let tab;
+  try {
+    tab = await chrome.tabs.get(tabId);
+  } catch (err) {
+    return { ok: false, message: 'Вкладка закрыта' };
+  }
+
+  if (!tab || !isInjectableUrl(tab.url)) {
+    return { ok: false, message: 'На этой странице нельзя открыть мини-окно' };
+  }
+
+  // Exit any stray native Chrome PiP on this tab first so video renders in the mini-window
+  await chrome.scripting
     .executeScript({
-      target,
-      func: injectedTogglePiP,
+      target: { tabId, allFrames: true },
+      func: () => {
+        if (document.pictureInPictureElement) {
+          return document.exitPictureInPicture().catch(() => {});
+        }
+      },
     })
-    .then((results) => {
-      const anySuccess = results && results.some((r) => r && r.result && r.result.ok);
-      const anyHadVideo = results && results.some((r) => r && r.result && r.result.hadVideo);
+    .catch(() => {});
 
-      // If preferred frame had no video, retry across all frames
-      if (!anyHadVideo && frameId !== null) {
-        return chrome.scripting.executeScript({
-          target: { tabId, allFrames: true },
-          func: injectedTogglePiP,
-        });
-      }
+  const originWindowId = tab.windowId;
+  const bounds = await computeNextWindowBounds(screenHint);
 
-      // If current tab has NO video at all, but another tab has an active PiP window, close ALL PiP cleanly
-      if (!anySuccess && !anyHadVideo && activePipTarget && activePipTarget.tabId !== tabId) {
-        notifyHelperPipState({ active: false });
-        savePipTarget(null);
-        exitPiPInAllTabs(null);
-      }
-    })
-    .catch(() => {
-      // Restricted chrome:// page; if another tab is in PiP, exit ALL PiP cleanly
-      if (activePipTarget && activePipTarget.tabId !== tabId) {
-        notifyHelperPipState({ active: false });
-        savePipTarget(null);
-        exitPiPInAllTabs(null);
-      }
+  // Move the live tab into a compact popup window (NO reload, stream stays uninterrupted!)
+  let popupWin;
+  try {
+    popupWin = await chrome.windows.create({
+      tabId,
+      type: 'popup',
+      left: bounds.left,
+      top: bounds.top,
+      width: bounds.width,
+      height: bounds.height,
+      focused: true,
     });
+  } catch (err) {
+    return { ok: false, message: err.message || 'Не удалось создать мини-окно' };
+  }
+
+  const entry = {
+    tabId,
+    windowId: popupWin.id,
+    originWindowId,
+    frameId: typeof frameId === 'number' ? frameId : 0,
+    openedAt: Date.now(),
+  };
+  miniWindows.set(tabId, entry);
+  updateBadge();
+  persistSessionState();
+
+  // Enable edge-to-edge Cinema Fill mode on the tab's top frame
+  await sendCinemaMode(tabId, true, entry.frameId);
+
+  // Notify Windows helper to pin ALL open [MiniScreen] windows topmost
+  setTimeout(() => notifyHelperState({ active: true }), 120);
+
+  return { ok: true, action: 'opened', windowId: popupWin.id };
+}
+
+// Dock a mini-window tab cleanly back into the main Chrome browser window (zero reload!)
+async function returnMiniWindowToTab(tabId, focusReturned = true) {
+  await hydrateSessionState();
+  let entry = miniWindows.get(tabId);
+
+  // Always exit any stray native Chrome PiP on this tab as well
+  await chrome.scripting
+    .executeScript({
+      target: { tabId, allFrames: true },
+      func: () => {
+        if (document.pictureInPictureElement) {
+          return document.exitPictureInPicture().catch(() => {});
+        }
+      },
+    })
+    .catch(() => {});
+
+  // Recover if the tab is in a popup window with [MiniScreen] even if not in Map
+  if (!entry) {
+    try {
+      const t = await chrome.tabs.get(tabId);
+      const w = t ? await chrome.windows.get(t.windowId) : null;
+      if (t && w && w.type === 'popup') {
+        entry = { tabId, windowId: w.id, originWindowId: null, frameId: 0 };
+      }
+    } catch (_) {}
+  }
+
+  if (!entry) {
+    await sendCinemaMode(tabId, false, 0);
+    return { ok: true, action: 'returned' };
+  }
+
+  // Tell helper to pause briefly during window close so it never fights teardown
+  notifyHelperState({ switching: true });
+
+  // Restore full normal page layout first
+  await sendCinemaMode(tabId, false, entry.frameId);
+
+  miniWindows.delete(tabId);
+  updateBadge();
+  persistSessionState();
+
+  // Find destination normal Chrome window (prefer original window, else any normal window)
+  let destWindowId = null;
+  const normalWindows = await chrome.windows.getAll({ windowTypes: ['normal'] });
+  if (entry.originWindowId && normalWindows.some((w) => w.id === entry.originWindowId)) {
+    destWindowId = entry.originWindowId;
+  } else if (normalWindows.length > 0) {
+    destWindowId = normalWindows[0].id;
+  }
+
+  try {
+    if (destWindowId !== null) {
+      await chrome.tabs.move(tabId, { windowId: destWindowId, index: -1 });
+      if (focusReturned) {
+        await chrome.tabs.update(tabId, { active: true });
+        await chrome.windows.update(destWindowId, { focused: true });
+      }
+    } else {
+      await chrome.windows.create({ tabId, type: 'normal', focused: true });
+    }
+  } catch (_) {
+    // Tab may have been closed manually
+  }
+
+  notifyHelperState({ active: miniWindows.size > 0 });
+  return { ok: true, action: 'returned' };
+}
+
+async function returnAllMiniWindows() {
+  await hydrateSessionState();
+  const ids = Array.from(miniWindows.keys());
+  for (const id of ids) {
+    await returnMiniWindowToTab(id, false);
+  }
+  // Also close any stray legacy native Chrome PiP across all tabs
+  try {
+    const allTabs = await chrome.tabs.query({ url: ['http://*/*', 'https://*/*'] });
+    await Promise.all(
+      allTabs.map((t) =>
+        chrome.scripting
+          .executeScript({
+            target: { tabId: t.id, allFrames: true },
+            func: () => {
+              if (document.pictureInPictureElement) {
+                return document.exitPictureInPicture().catch(() => {});
+              }
+            },
+          })
+          .catch(() => {})
+      )
+    );
+  } catch (_) {}
+  notifyHelperState({ active: false });
+  return { ok: true, count: ids.length };
+}
+
+async function toggleMiniWindowForTab(tabId, frameId = 0, screenHint = null) {
+  await hydrateSessionState();
+  if (miniWindows.has(tabId)) {
+    return returnMiniWindowToTab(tabId, true);
+  }
+  return openMiniWindowForTab(tabId, frameId, screenHint);
+}
+
+async function sendCinemaMode(tabId, enabled, videoFrameId = 0) {
+  const msg = {
+    type: enabled ? 'ENTER_MINI_WINDOW_MODE' : 'EXIT_MINI_WINDOW_MODE',
+    videoFrameId,
+  };
+  try {
+    await chrome.tabs.sendMessage(tabId, msg, { frameId: 0 });
+  } catch (_) {
+    // If content.js wasn't attached yet, inject and retry once
+    try {
+      await chrome.scripting.executeScript({
+        target: { tabId, allFrames: true },
+        files: ['content/content.js'],
+      });
+      await chrome.tabs.sendMessage(tabId, msg, { frameId: 0 });
+    } catch (_) {}
+  }
 }
 
 // =========================================================================
-// Installation & Context Menu
+// Installation, Context Menu & Keyboard Shortcuts
 // =========================================================================
 
 function setupContextMenu() {
   chrome.contextMenus.removeAll(() => {
     chrome.contextMenus.create({
-      id: 'miniscreen-toggle-pip',
-      title: 'Открыть видео в мини-окне (MiniScreen)',
+      id: 'miniscreen-toggle-mini',
+      title: 'Открыть / вернуть мини-окно (MiniScreen)',
       contexts: ['page', 'video', 'frame'],
     });
   });
@@ -325,22 +432,22 @@ async function injectIntoExistingTabs() {
         })
         .catch(() => {});
     }
-  } catch (_) {
-    // Ignore
-  }
+  } catch (_) {}
 }
 
 chrome.runtime.onInstalled.addListener(() => {
   chrome.storage.local.get(DEFAULT_SETTINGS, (existing) => {
     const stored = existing || {};
-    const merged = { ...DEFAULT_SETTINGS, ...stored };
-    // Migrate previous installs so mini-window only opens manually on button click
-    if (!stored.settingsVersion || stored.settingsVersion < 3) {
-      merged.autoPip = false;
-      merged.autoExitOnReturn = false;
-      merged.settingsVersion = 3;
-    }
-    chrome.storage.local.set(merged);
+    const cleaned = {
+      showHoverButton:
+        typeof stored.showHoverButton === 'boolean' ? stored.showHoverButton : true,
+      buttonPosition: stored.buttonPosition || 'top-center',
+      disabledSites: Array.isArray(stored.disabledSites) ? stored.disabledSites : [],
+      settingsVersion: 4,
+    };
+    chrome.storage.local.remove(['autoPip', 'autoExitOnReturn'], () => {
+      chrome.storage.local.set(cleaned);
+    });
   });
   setupContextMenu();
   injectIntoExistingTabs();
@@ -353,96 +460,102 @@ chrome.runtime.onStartup.addListener(() => {
 
 hydrateSessionState();
 
-// =========================================================================
-// Context Menu & Keyboard Shortcuts (Commands)
-// =========================================================================
-
 chrome.contextMenus.onClicked.addListener((info, tab) => {
-  if (info.menuItemId !== 'miniscreen-toggle-pip' || !tab || !tab.id) return;
-  triggerPiPSynchronously(tab.id, info.frameId);
+  if (info.menuItemId !== 'miniscreen-toggle-mini' || !tab || !tab.id) return;
+  const known = tabBestFrame.get(tab.id);
+  const frameId =
+    typeof info.frameId === 'number' && info.frameId >= 0
+      ? info.frameId
+      : known
+      ? known.frameId
+      : 0;
+  toggleMiniWindowForTab(tab.id, frameId);
 });
 
-chrome.commands.onCommand.addListener((command, tab) => {
+chrome.commands.onCommand.addListener(async (command, tab) => {
+  const activeTab =
+    tab && tab.id
+      ? tab
+      : (await chrome.tabs.query({ active: true, currentWindow: true }))[0];
+
   if (command === 'toggle-pip') {
-    if (tab && tab.id) {
-      triggerPiPSynchronously(tab.id, -1);
-    } else {
-      chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-        if (tabs && tabs[0] && tabs[0].id) {
-          triggerPiPSynchronously(tabs[0].id, -1);
-        }
-      });
+    if (!activeTab || !activeTab.id) return;
+    if (miniWindows.has(activeTab.id)) {
+      await returnMiniWindowToTab(activeTab.id);
+      return;
     }
+    const known = tabBestFrame.get(activeTab.id);
+    await openMiniWindowForTab(activeTab.id, known ? known.frameId : 0);
     return;
   }
 
   if (command === 'toggle-mute') {
-    // Prefer muting the active PiP video (even while on another tab or app!)
-    if (activePipTarget && activePipTarget.tabId) {
-      chrome.tabs
-        .sendMessage(
-          activePipTarget.tabId,
-          { type: 'MEDIA_CONTROL', action: 'muteToggle' },
-          { frameId: activePipTarget.frameId }
-        )
-        .catch(() => {});
-      return;
+    // Mute the focused tab if it has video, otherwise mute the most recently opened mini-window
+    let targetTabId = activeTab && activeTab.id;
+    if (targetTabId && !miniWindows.has(targetTabId) && !tabBestFrame.has(targetTabId)) {
+      const openList = Array.from(miniWindows.values());
+      if (openList.length > 0) {
+        targetTabId = openList[openList.length - 1].tabId;
+      }
     }
-
-    const targetTabId = tab && tab.id;
-    if (targetTabId) {
-      const known = tabBestFrame.get(targetTabId);
-      chrome.tabs
-        .sendMessage(
-          targetTabId,
-          { type: 'MEDIA_CONTROL', action: 'muteToggle' },
-          known ? { frameId: known.frameId } : undefined
-        )
-        .catch(() => {});
-    }
-  }
-});
-
-// =========================================================================
-// Tab Lifecycle & Frame Media Tracking
-// =========================================================================
-
-chrome.tabs.onRemoved.addListener((tabId) => {
-  if (tabBestFrame.delete(tabId)) {
-    persistTabBestFrames();
-  }
-  if (activePipTarget && activePipTarget.tabId === tabId) {
-    savePipTarget(null);
-    notifyHelperPipState({ active: false });
-  } else if (activePipTarget && activePipTarget.tabId) {
-    // Another tab was closed: prevent the PiP tab from auto-exiting if Chrome shifts focus to it
+    if (!targetTabId) return;
+    const known = tabBestFrame.get(targetTabId);
     chrome.tabs
       .sendMessage(
-        activePipTarget.tabId,
-        { type: 'OTHER_TAB_CLOSED' },
-        typeof activePipTarget.frameId === 'number' ? { frameId: activePipTarget.frameId } : undefined
+        targetTabId,
+        { type: 'MEDIA_CONTROL', action: 'muteToggle' },
+        known ? { frameId: known.frameId } : undefined
       )
       .catch(() => {});
   }
 });
 
+// =========================================================================
+// Tab & Window Lifecycle Cleanup
+// =========================================================================
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  let changed = false;
+  if (tabBestFrame.delete(tabId)) changed = true;
+  if (miniWindows.delete(tabId)) {
+    changed = true;
+    updateBadge();
+    notifyHelperState({ active: miniWindows.size > 0 });
+  }
+  if (changed) persistSessionState();
+});
+
 chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
-  if (changeInfo.status === 'loading') {
-    if (tabBestFrame.delete(tabId)) {
-      persistTabBestFrames();
-    }
-    if (activePipTarget && activePipTarget.tabId === tabId) {
-      savePipTarget(null);
-    }
+  if (changeInfo.status === 'complete' && miniWindows.has(tabId)) {
+    // Re-apply Cinema Fill if the user navigated inside a mini-window
+    const entry = miniWindows.get(tabId);
+    sendCinemaMode(tabId, true, entry.frameId);
   }
 });
 
-// Query all frames of a tab to find the best media element
+chrome.windows.onRemoved.addListener((windowId) => {
+  let changed = false;
+  for (const [tabId, entry] of miniWindows.entries()) {
+    if (entry.windowId === windowId) {
+      miniWindows.delete(tabId);
+      changed = true;
+    }
+  }
+  if (changed) {
+    updateBadge();
+    persistSessionState();
+    notifyHelperState({ active: miniWindows.size > 0 });
+  }
+});
+
+// =========================================================================
+// Media Tab Inspection
+// =========================================================================
+
 async function inspectTabMedia(tab) {
   if (!tab || !tab.id || !isInjectableUrl(tab.url)) return null;
 
   try {
-    // Query via executeScript across all frames so we get exact frameId for every frame
     const results = await chrome.scripting.executeScript({
       target: { tabId: tab.id, allFrames: true },
       func: () => {
@@ -458,24 +571,21 @@ async function inspectTabMedia(tab) {
           return out;
         };
 
-        const pipEl = document.pictureInPictureElement;
         const videos = collect(document);
-        let best = pipEl || null;
-        let bestScore = pipEl ? 1e8 : -1;
+        let best = null;
+        let bestScore = -1;
 
-        if (!best) {
-          for (const v of videos) {
-            const r = v.getBoundingClientRect();
-            if (r.width < 60 || r.height < 40) continue;
-            if (v.readyState === 0 && !v.currentSrc && !v.srcObject) continue;
-            let s = r.width * r.height;
-            if (!v.paused && !v.ended) s += 1e7;
-            if (!v.muted && v.volume > 0) s += 5e6;
-            if (v.videoWidth > 0 && v.videoHeight > 0) s += 1e6;
-            if (s > bestScore) {
-              bestScore = s;
-              best = v;
-            }
+        for (const v of videos) {
+          const r = v.getBoundingClientRect();
+          if (r.width < 60 || r.height < 40) continue;
+          if (v.readyState === 0 && !v.currentSrc && !v.srcObject) continue;
+          let s = r.width * r.height;
+          if (!v.paused && !v.ended) s += 1e7;
+          if (!v.muted && v.volume > 0) s += 5e6;
+          if (v.videoWidth > 0 && v.videoHeight > 0) s += 1e6;
+          if (s > bestScore) {
+            bestScore = s;
+            best = v;
           }
         }
 
@@ -493,7 +603,6 @@ async function inspectTabMedia(tab) {
 
         return {
           hasVideo: true,
-          inPiP: document.pictureInPictureElement === best,
           playing: !best.paused && !best.ended,
           muted: Boolean(best.muted || best.volume === 0),
           volume: Number.isFinite(best.volume) ? Math.round(best.volume * 100) : 100,
@@ -509,15 +618,10 @@ async function inspectTabMedia(tab) {
 
     let bestFrame = null;
     let bestRank = -1;
-
     for (const item of results) {
       if (!item || !item.result || !item.result.hasVideo) continue;
       const m = item.result;
-      const rank =
-        (m.inPiP ? 1e9 : 0) +
-        (m.playing ? 1e7 : 0) +
-        (!m.muted ? 1e6 : 0) +
-        (m.area || 0);
+      const rank = (m.playing ? 1e7 : 0) + (!m.muted ? 1e6 : 0) + (m.area || 0);
       if (rank > bestRank) {
         bestRank = rank;
         bestFrame = { frameId: item.frameId, media: m };
@@ -529,19 +633,17 @@ async function inspectTabMedia(tab) {
     tabBestFrame.set(tab.id, {
       frameId: bestFrame.frameId,
       playing: bestFrame.media.playing,
-      inPiP: bestFrame.media.inPiP,
       updatedAt: Date.now(),
     });
-    persistTabBestFrames();
-
-    if (bestFrame.media.inPiP) {
-      savePipTarget({ tabId: tab.id, frameId: bestFrame.frameId });
-    }
+    persistSessionState();
 
     let tabHost = '';
     try {
       tabHost = new URL(tab.url).hostname.replace(/^www\./i, '').toLowerCase();
     } catch (_) {}
+
+    const cleanTitle = (tab.title || tabHost || 'Видео').replace(/^\[MiniScreen\]\s*/i, '');
+    const inMiniWindow = miniWindows.has(tab.id);
 
     return {
       tabId: tab.id,
@@ -549,11 +651,15 @@ async function inspectTabMedia(tab) {
       frameId: bestFrame.frameId,
       active: Boolean(tab.active),
       audible: Boolean(tab.audible),
-      title: tab.title || tabHost || 'Видео',
+      title: cleanTitle,
       favIconUrl: tab.favIconUrl || '',
       url: tab.url,
       host: tabHost,
-      media: bestFrame.media,
+      inMiniWindow,
+      media: {
+        ...bestFrame.media,
+        inMiniWindow,
+      },
     };
   } catch (_) {
     return null;
@@ -579,7 +685,7 @@ const KNOWN_VIDEO_DOMAINS = [
 function isLikelyMediaTab(tab) {
   if (!tab || !tab.id || !isInjectableUrl(tab.url)) return false;
   if (tab.active || tab.audible) return true;
-  if (activePipTarget && activePipTarget.tabId === tab.id) return true;
+  if (miniWindows.has(tab.id)) return true;
   if (tabBestFrame.has(tab.id)) return true;
   try {
     const h = new URL(tab.url).hostname.toLowerCase();
@@ -596,15 +702,42 @@ function isLikelyMediaTab(tab) {
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message || !message.type) return;
 
-  if (message.type === 'GET_GLOBAL_PIP_STATE') {
+  if (message.type === 'GET_TAB_MINI_STATE') {
     const tabId = sender.tab && sender.tab.id;
-    const pipTabId = activePipTarget ? activePipTarget.tabId : null;
-    sendResponse({
-      pipActive: Boolean(pipTabId),
-      ownedByOtherTab: Boolean(pipTabId && tabId && tabId !== pipTabId),
-      suppressAutoPipUntil: globalSuppressAutoPipUntil,
+    hydrateSessionState().then(() => {
+      const entry = tabId ? miniWindows.get(tabId) : null;
+      sendResponse({
+        inMiniWindow: Boolean(entry),
+        videoFrameId: entry ? entry.frameId : 0,
+      });
     });
-    return;
+    return true;
+  }
+
+  if (message.type === 'TOGGLE_MINI_WINDOW') {
+    const tabId = message.tabId || (sender.tab && sender.tab.id);
+    const frameId =
+      typeof message.frameId === 'number'
+        ? message.frameId
+        : typeof sender.frameId === 'number'
+        ? sender.frameId
+        : 0;
+    toggleMiniWindowForTab(tabId, frameId, message.screenHint || null).then((res) =>
+      sendResponse(res)
+    );
+    return true;
+  }
+
+  if (message.type === 'RETURN_MINI_WINDOW') {
+    const tabId = message.tabId || (sender.tab && sender.tab.id);
+    const focusReturned = typeof message.focusReturned === 'boolean' ? message.focusReturned : true;
+    returnMiniWindowToTab(tabId, focusReturned).then((res) => sendResponse(res));
+    return true;
+  }
+
+  if (message.type === 'RETURN_ALL_MINI_WINDOWS') {
+    returnAllMiniWindows().then((res) => sendResponse(res));
+    return true;
   }
 
   if (message.type === 'FRAME_MEDIA_UPDATE') {
@@ -612,37 +745,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     const frameId = typeof sender.frameId === 'number' ? sender.frameId : 0;
     const payload = message.payload || {};
 
-    if (tabId) {
-      if (payload.hasVideo) {
-        const prev = tabBestFrame.get(tabId);
-        // Prefer PiP frame or playing frame over idle subframes
-        if (!prev || payload.inPiP || payload.playing || prev.frameId === frameId) {
-          tabBestFrame.set(tabId, {
-            frameId,
-            playing: Boolean(payload.playing),
-            inPiP: Boolean(payload.inPiP),
-            updatedAt: Date.now(),
-          });
-          persistTabBestFrames();
-        }
-      }
-
-      if (payload.inPiP) {
-        const isNewOwner =
-          !activePipTarget || activePipTarget.tabId !== tabId || activePipTarget.frameId !== frameId;
-        savePipTarget({ tabId, frameId });
-        if (isNewOwner) {
-          // Ensure NO other tab remains stuck with a duplicate PiP state
-          exitPiPInAllTabs(tabId);
-        }
-        notifyHelperPipState({ active: true });
-      } else if (
-        activePipTarget &&
-        activePipTarget.tabId === tabId &&
-        activePipTarget.frameId === frameId
-      ) {
-        savePipTarget(null);
-        notifyHelperPipState({ active: false });
+    if (tabId && payload.hasVideo) {
+      const prev = tabBestFrame.get(tabId);
+      if (!prev || payload.playing || prev.frameId === frameId) {
+        tabBestFrame.set(tabId, {
+          frameId,
+          playing: Boolean(payload.playing),
+          updatedAt: Date.now(),
+        });
+        persistSessionState();
       }
     }
     sendResponse({ ok: true });
@@ -651,32 +762,32 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (message.type === 'GET_POPUP_STATE') {
     (async () => {
+      await hydrateSessionState();
       const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
       const allTabs = await chrome.tabs.query({});
       const candidates = allTabs.filter(isLikelyMediaTab);
 
-      // Ensure active tab is inspected even if non-standard site
-      if (activeTab && isInjectableUrl(activeTab.url) && !candidates.some((t) => t.id === activeTab.id)) {
+      if (
+        activeTab &&
+        isInjectableUrl(activeTab.url) &&
+        !candidates.some((t) => t.id === activeTab.id)
+      ) {
         candidates.unshift(activeTab);
       }
 
       const inspected = await Promise.all(candidates.map((t) => inspectTabMedia(t)));
       const mediaTabs = inspected.filter(Boolean);
 
-      // Sort: active PiP first, then current active tab, then playing, then audible
       mediaTabs.sort((a, b) => {
         const rank = (x) =>
-          (x.media.inPiP ? 1000 : 0) +
-          (x.tabId === (activeTab && activeTab.id) ? 500 : 0) +
+          (x.tabId === (activeTab && activeTab.id) ? 1000 : 0) +
+          (x.inMiniWindow ? 500 : 0) +
           (x.media.playing ? 200 : 0) +
           (x.audible ? 100 : 0);
         return rank(b) - rank(a);
       });
 
-      const pipEntry = mediaTabs.find((m) => m.media.inPiP) || null;
-      if (!pipEntry && activePipTarget) {
-        savePipTarget(null);
-      }
+      const activeMiniWindows = mediaTabs.filter((m) => m.inMiniWindow);
 
       let activeHost = '';
       try {
@@ -689,36 +800,17 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         activeTab: activeTab
           ? {
               tabId: activeTab.id,
-              title: activeTab.title || '',
+              title: (activeTab.title || '').replace(/^\[MiniScreen\]\s*/i, ''),
               url: activeTab.url || '',
               host: activeHost,
               injectable: isInjectableUrl(activeTab.url),
+              inMiniWindow: miniWindows.has(activeTab.id),
             }
           : null,
         activeTabMedia: mediaTabs.find((m) => activeTab && m.tabId === activeTab.id) || null,
-        activePip: pipEntry,
+        activeMiniWindows,
         mediaTabs,
       });
-    })();
-    return true;
-  }
-
-  if (message.type === 'EXIT_ALL_PIP') {
-    (async () => {
-      notifyHelperPipState({ active: false });
-      savePipTarget(null);
-      await exitPiPInAllTabs(null);
-      sendResponse({ ok: true });
-    })();
-    return true;
-  }
-
-  if (message.type === 'EXIT_OTHER_TABS_PIP') {
-    const keepTabId = typeof message.keepTabId === 'number' ? message.keepTabId : null;
-    (async () => {
-      notifyHelperPipState({ switching: true });
-      await exitPiPInAllTabs(keepTabId);
-      sendResponse({ ok: true });
     })();
     return true;
   }
@@ -735,10 +827,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       .sendMessage(tabId, { type: 'MEDIA_CONTROL', action, value }, opts)
       .then((res) => sendResponse(res || { ok: true }))
       .catch(async () => {
-        // Fallback if content script wasn't attached yet: inject content.js then retry
         try {
           await chrome.scripting.executeScript({
-            target: typeof frameId === 'number' ? { tabId, frameIds: [frameId] } : { tabId, allFrames: true },
+            target:
+              typeof frameId === 'number'
+                ? { tabId, frameIds: [frameId] }
+                : { tabId, allFrames: true },
             files: ['content/content.js'],
           });
           const res = await chrome.tabs.sendMessage(
@@ -765,9 +859,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.type === 'HELPER_PIN_NOW') {
-    helperRequest('/pin-now', 'POST', { forceRescan: Boolean(message.forceRescan) }).then((res) =>
-      sendResponse(res)
-    );
+    helperRequest('/pin-now', 'POST', { forceRescan: true }).then((res) => sendResponse(res));
     return true;
   }
 
@@ -775,43 +867,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     helperRequest('/autostart', 'POST', { enabled: Boolean(message.enabled) }).then((res) =>
       sendResponse(res)
     );
-    return true;
-  }
-
-  if (message.type === 'FOCUS_TAB_AND_PROMPT') {
-    const { tabId, windowId, frameId } = message;
-    (async () => {
-      try {
-        // Suppress Auto-PiP on currently active tab BEFORE switching so leaving Tab 1 doesn't hijack Tab 2!
-        broadcastGlobalPipState(3500);
-        const [curTab] = await chrome.tabs.query({ active: true, currentWindow: true });
-        if (curTab && curTab.id && curTab.id !== tabId) {
-          await chrome.tabs
-            .sendMessage(
-              curTab.id,
-              { type: 'SUPPRESS_AUTOPIP', durationMs: 3500 },
-              { frameId: 0 }
-            )
-            .catch(() => {});
-        }
-
-        if (windowId) {
-          await chrome.windows.update(windowId, { focused: true });
-        }
-        await chrome.tabs.update(tabId, { active: true });
-        // Show 1-click PiP prompt directly over the video on the chosen tab
-        chrome.tabs
-          .sendMessage(
-            tabId,
-            { type: 'MEDIA_CONTROL', action: 'showGesturePrompt' },
-            typeof frameId === 'number' ? { frameId } : undefined
-          )
-          .catch(() => {});
-        sendResponse({ ok: true });
-      } catch (err) {
-        sendResponse({ ok: false, message: err.message });
-      }
-    })();
     return true;
   }
 });

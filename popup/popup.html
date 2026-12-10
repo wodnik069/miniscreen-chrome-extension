@@ -28,13 +28,13 @@
       </button>
     </header>
 
-    <!-- Active PiP from another tab banner -->
-    <div id="other-pip-banner" class="other-pip-banner hidden">
+    <!-- Active Multi-Window Summary Banner -->
+    <div id="mini-summary-banner" class="other-pip-banner hidden">
       <div class="other-pip-info">
-        <span class="other-pip-label">Сейчас в мини-окне:</span>
-        <span id="other-pip-title" class="other-pip-title">Вкладка</span>
+        <span class="other-pip-label">Активные мини-окна</span>
+        <span id="mini-summary-text" class="other-pip-title">Открыто окон: 1</span>
       </div>
-      <button id="other-pip-close" class="mini-btn danger-btn" type="button">Закрыть</button>
+      <button id="return-all-btn" class="mini-btn danger-btn" type="button">Вернуть все</button>
     </div>
 
     <!-- Main Hero Video Card -->
@@ -47,7 +47,7 @@
           </svg>
         </div>
         <p class="empty-title">На этой вкладке видео не найдено</p>
-        <p class="empty-sub">Открой стрим на Twitch, Kick, видео на YouTube или любой сайт с плеером.</p>
+        <p class="empty-sub">Открой стрим на Twitch, Kick, видео на YouTube или выбери вкладку ниже.</p>
       </div>
 
       <div id="hero-content" class="hero-content hidden">
@@ -122,16 +122,25 @@
       <div id="feedback-banner" class="feedback-banner hidden"></div>
     </section>
 
+    <!-- Other Open Media Tabs (Multi-Window Launcher!) -->
+    <section id="tabs-section" class="card tabs-section hidden">
+      <div class="section-header">
+        <span class="section-title">Вкладки с видео (можно открыть несколько)</span>
+        <span id="tabs-count" class="count-pill">0</span>
+      </div>
+      <div id="tabs-list" class="tabs-list"></div>
+    </section>
+
     <!-- Windows Game Overlay Helper Card -->
     <section id="helper-card" class="card helper-card">
       <div class="section-header">
-        <span class="section-title">Поверх игр (Windows)</span>
+        <span class="section-title">Поверх окон и игр (Windows)</span>
         <span id="helper-pill" class="helper-pill offline">Проверка...</span>
       </div>
 
       <div id="helper-offline" class="helper-offline hidden">
         <p class="helper-note">
-          Запусти <code>windows-helper\Запустить_Поверх_Игр.bat</code>, чтобы мини-окно удерживалось поверх игр (Hunt: Showdown, CS2 и др.) и не пряталось за окном игры.
+          Запусти <code>windows-helper\Запустить_Поверх_Игр.bat</code>, чтобы все открытые мини-окна держались поверх вкладок, программ и игр.
         </p>
         <button id="helper-retry-btn" class="mini-btn accent full-w" type="button">Проверить подключение</button>
       </div>
@@ -139,8 +148,8 @@
       <div id="helper-online" class="helper-online hidden">
         <label class="toggle-row">
           <div class="toggle-info">
-            <span class="toggle-title">Удерживать поверх игр</span>
-            <span class="toggle-sub">Авто-подъём окна при клике в игру</span>
+            <span class="toggle-title">Удерживать все окна поверх</span>
+            <span class="toggle-sub">Поверх вкладок, программ и игр</span>
           </div>
           <input id="hlp-topmost" class="switch" type="checkbox" checked />
         </label>
@@ -179,40 +188,15 @@
           <input id="hlp-autostart" class="switch" type="checkbox" />
         </label>
 
-        <button id="hlp-pin-now" class="mini-btn accent full-w" type="button">Поднять поверх игры сейчас (Ctrl+Alt+T)</button>
+        <button id="hlp-pin-now" class="mini-btn accent full-w" type="button">Поднять все окна поверх сейчас (Ctrl+Alt+T)</button>
       </div>
     </section>
 
-    <!-- Other Open Media Tabs -->
-    <section id="tabs-section" class="card tabs-section hidden">
-      <div class="section-header">
-        <span class="section-title">Другие вкладки с видео</span>
-        <span id="tabs-count" class="count-pill">0</span>
-      </div>
-      <div id="tabs-list" class="tabs-list"></div>
-    </section>
-
-    <!-- Settings -->
+    <!-- Clean Settings (No Auto-PiP / Auto-Return) -->
     <section class="card settings-card">
       <div class="section-header">
         <span class="section-title">Настройки</span>
       </div>
-
-      <label class="toggle-row">
-        <div class="toggle-info">
-          <span class="toggle-title">Авто-окно при смене вкладки</span>
-          <span class="toggle-sub">Само открывает мини-экран при переключении вкладки</span>
-        </div>
-        <input id="opt-autopip" class="switch" type="checkbox" />
-      </label>
-
-      <label class="toggle-row">
-        <div class="toggle-info">
-          <span class="toggle-title">Возвращать в плеер на вкладке</span>
-          <span class="toggle-sub">Закрывать авто-окно при возврате на вкладку видео</span>
-        </div>
-        <input id="opt-autoexit" class="switch" type="checkbox" />
-      </label>
 
       <label class="toggle-row">
         <div class="toggle-info">
@@ -225,33 +209,33 @@
       <div id="pos-row" class="pos-row">
         <span class="pos-label">Позиция кнопки</span>
         <div class="seg-control">
-          <button class="seg-btn active" data-pos="top-center" type="button">Сверху</button>
-          <button class="seg-btn" data-pos="top-right" type="button">Справа</button>
-          <button class="seg-btn" data-pos="bottom-right" type="button">Внизу</button>
+          <button class="seg-btn pos-btn active" data-pos="top-center" type="button">Сверху</button>
+          <button class="seg-btn pos-btn" data-pos="top-right" type="button">Справа</button>
+          <button class="seg-btn pos-btn" data-pos="bottom-right" type="button">Внизу</button>
         </div>
       </div>
 
       <label id="site-disable-row" class="toggle-row hidden">
         <div class="toggle-info">
-          <span id="site-disable-title" class="toggle-title">Отключить на этом сайте</span>
-          <span class="toggle-sub">Скрыть кнопку и авто-режим для домена</span>
+          <span id="site-disable-title" class="toggle-title">Отключить кнопку на этом сайте</span>
+          <span class="toggle-sub">Скрыть кнопку поверх видео для домена</span>
         </div>
         <input id="opt-site-disabled" class="switch" type="checkbox" />
       </label>
     </section>
 
-    <!-- Gaming & Auto-PiP Guide -->
+    <!-- Gaming & Multi-Window Guide -->
     <details class="card tips-card">
       <summary class="tips-summary">
-        <span>Совет для игр и авто-режима</span>
+        <span>Как открыть несколько окон и смотреть поверх игр</span>
         <svg class="chevron" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <polyline points="6 9 12 15 18 9"></polyline>
         </svg>
       </summary>
       <ul class="tips-list">
-        <li><strong>Поверх игр:</strong> запусти <code>MiniScreenHelper.exe</code> (и включи «Автозапуск с Windows»). В играх вроде Hunt: Showdown лучше ставить <b>«Оконный без рамки»</b>; если окно всё равно пропадает — включи <b>«Усиленный DWM-оверлей»</b> (<code>Ctrl+Alt+O</code>).</li>
-        <li><strong>В бою:</strong> нажми <code>Ctrl+Alt+L</code> — включится сквозной клик, мышь не будет цеплять плеер.</li>
-        <li><strong>Клавиши:</strong> <code>Alt+P</code> — мини-окно, <code>Alt+M</code> — звук, <code>Ctrl+Alt+T</code> — поднять поверх игры.</li>
+        <li><strong>Несколько стримов сразу:</strong> нажимай <b>«+ Мини-окно»</b> на любых вкладках Twitch, Kick или YouTube — каждое видео откроется в своём независимом плавающем окне.</li>
+        <li><strong>Вернуть обратно:</strong> нажми <b>«Вернуть во вкладку»</b> при наведении на мини-окно или кнопку «Вернуть» в этом меню — вкладка вернётся без перезагрузки.</li>
+        <li><strong>Поверх игр:</strong> <code>Ctrl+Alt+O</code> — усиленный DWM-оверлей для Hunt / DX12, <code>Ctrl+Alt+L</code> — сквозной клик, <code>Ctrl+Alt+T</code> — поднять все окна поверх.</li>
       </ul>
     </details>
   </div>
