@@ -5,7 +5,7 @@
   window.__miniScreenContentLoaded = true;
 
   const DEFAULT_SETTINGS = {
-    autoPip: true,
+    autoPip: false,
     autoExitOnReturn: false,
     showHoverButton: true,
     buttonPosition: 'top-center', // 'top-center' | 'top-right' | 'bottom-right'
@@ -26,6 +26,7 @@
   const videoLastPlayingAt = new WeakMap();
   const videoNeedsResumeOnReturn = new WeakMap();
   let lastAutoPipSignalAt = 0;
+  let lastManualPipRequestAt = 0;
   let pipTriggerMode = 'manual'; // 'auto' | 'manual'
   let activePipVideo = null;
 
@@ -222,6 +223,16 @@
     trackedVideos.add(video);
 
     video.addEventListener('enterpictureinpicture', () => {
+      // Block browser-initiated Auto-PiP on tab switch when autoPip is disabled
+      const isHiddenAutoEntry =
+        !settings.autoPip &&
+        document.visibilityState === 'hidden' &&
+        Date.now() - lastManualPipRequestAt > 3000;
+      if (isHiddenAutoEntry) {
+        document.exitPictureInPicture().catch(() => {});
+        return;
+      }
+
       activePipVideo = video;
       pendingRestoreVideos.delete(video);
       if (!video.paused && !video.ended) {
@@ -421,6 +432,7 @@
     unlockVideo(video);
     if (mode === 'manual') {
       lastAutoPipSignalAt = 0;
+      lastManualPipRequestAt = Date.now();
     }
     pipTriggerMode = mode;
 

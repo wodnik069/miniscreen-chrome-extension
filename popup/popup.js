@@ -1,7 +1,7 @@
 'use strict';
 
 const DEFAULT_SETTINGS = {
-  autoPip: true,
+  autoPip: false,
   autoExitOnReturn: false,
   showHoverButton: true,
   buttonPosition: 'top-center',

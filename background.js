@@ -1,12 +1,12 @@
 'use strict';
 
 const DEFAULT_SETTINGS = {
-  autoPip: true,
+  autoPip: false,
   autoExitOnReturn: false,
   showHoverButton: true,
   buttonPosition: 'top-center',
   disabledSites: [],
-  settingsVersion: 2,
+  settingsVersion: 3,
 };
 
 const HELPER_URL = 'http://127.0.0.1:47891';
@@ -301,10 +301,11 @@ chrome.runtime.onInstalled.addListener(() => {
   chrome.storage.local.get(DEFAULT_SETTINGS, (existing) => {
     const stored = existing || {};
     const merged = { ...DEFAULT_SETTINGS, ...stored };
-    // Migrate v1 installs so autoExitOnReturn defaults to false (prevents accidental PiP closing on tab close/switch)
-    if (!stored.settingsVersion || stored.settingsVersion < 2) {
+    // Migrate previous installs so mini-window only opens manually on button click
+    if (!stored.settingsVersion || stored.settingsVersion < 3) {
+      merged.autoPip = false;
       merged.autoExitOnReturn = false;
-      merged.settingsVersion = 2;
+      merged.settingsVersion = 3;
     }
     chrome.storage.local.set(merged);
   });

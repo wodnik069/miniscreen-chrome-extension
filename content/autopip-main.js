@@ -5,7 +5,7 @@
   window.__miniScreenMainLoaded = true;
 
   const state = {
-    autoPip: true,
+    autoPip: false,
     enabledForSite: true,
     ownedByOtherTab: false,
     suppressUntil: 0,
