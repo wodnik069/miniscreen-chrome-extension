@@ -1,6 +1,6 @@
 'use strict';
 
-const WORKER_VERSION = '3.6.0';
+const WORKER_VERSION = '3.7.0';
 const DEFAULT_SETTINGS = {
   windowMode: 'multi', // 'multi' (несколько безрамочных мини-окон) | 'pip' (1 окно Chrome PiP)
   showHoverButton: true,
@@ -678,10 +678,14 @@ async function toggleMiniWindowForTab(tabId, frameId = 0, screenHint = null, foc
 }
 
 async function sendCinemaMode(tabId, enabled, videoFrameId = 0, miniTag = '[MiniScreen]') {
+  // Automatically engage 480p Eco protection when 5+ mini-windows are open simultaneously
+  // so integrated GPUs (e.g. AMD 780M 512MB) & hardware decoders don't exhaust sessions on 1080p60 x 10!
+  const forceEco = enabled && miniWindows.size >= 5;
   const msg = {
     type: enabled ? 'ENTER_MINI_WINDOW_MODE' : 'EXIT_MINI_WINDOW_MODE',
     videoFrameId,
     miniTag,
+    forceEco,
   };
   try {
     // Send to ALL frames so sub-frame iframes also hide the normal-tab hover pill!
@@ -1061,6 +1065,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           inMiniWindow: Boolean(entry),
           videoFrameId: entry ? entry.frameId : 0,
           miniTag: entry ? entry.miniTag : '',
+          forceEco: Boolean(entry) && miniWindows.size >= 5,
         });
       })
       .catch(() => sendResponse({ inMiniWindow: false, videoFrameId: 0, miniTag: '' }));

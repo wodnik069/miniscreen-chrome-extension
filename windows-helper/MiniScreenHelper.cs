@@ -301,6 +301,7 @@ namespace MiniScreenHelper
         public int CropR { get; private set; }
         public int CropB { get; private set; }
         public int? CustomOpacityPercent { get; set; }
+        public DateTime? MissingTitleSinceUtc { get; set; }
 
         private bool _attached = false;
         private bool _detached = false;
@@ -1040,7 +1041,7 @@ namespace MiniScreenHelper
             NotifyIcon tray = new NotifyIcon
             {
                 Icon = LoadAppIcon(),
-                Text = "MiniScreen v3.6 — Безрамочные мини-окна",
+                Text = "MiniScreen v3.7 — Безрамочные мини-окна",
                 Visible = true,
                 ContextMenuStrip = menu
             };
@@ -1077,7 +1078,7 @@ namespace MiniScreenHelper
             else
             {
                 _miStatus.Text = "Ожидание мини-окон Chrome...";
-                _tray.Text = "MiniScreen v3.6 — Поверх окон и игр";
+                _tray.Text = "MiniScreen v3.7 — Поверх окон и игр";
             }
         }
 
@@ -1735,14 +1736,34 @@ namespace MiniScreenHelper
 
             bool changed = false;
 
-            // 1) Prune dead or returned hosted [MiniScreen #N] windows (zero-alloc reusable buffer)
+            // 1) Prune dead or returned hosted [MiniScreen #N] windows (zero-alloc reusable buffer).
+            // Allow a 2.5s title-loss grace period so clicking Reload (↻) or YouTube/Twitch SPA title
+            // changes NEVER tear down & rebuild the DXGI swapchain (explicit /unclip & closed windows detach in 0ms!).
             _bufDeadHosts.Clear();
+            DateTime nowUtc = DateTime.UtcNow;
             foreach (var kv in _hosts)
             {
                 IntPtr ch = kv.Key;
-                if (!Native.IsWindow(ch) || !IsMiniPopupTitle(GetWindowTitle(ch)))
+                MiniWindowHost host = kv.Value;
+                if (!Native.IsWindow(ch))
                 {
                     _bufDeadHosts.Add(ch);
+                    continue;
+                }
+                if (IsMiniPopupTitle(GetWindowTitle(ch)))
+                {
+                    host.MissingTitleSinceUtc = null;
+                }
+                else
+                {
+                    if (!host.MissingTitleSinceUtc.HasValue)
+                    {
+                        host.MissingTitleSinceUtc = nowUtc;
+                    }
+                    else if ((nowUtc - host.MissingTitleSinceUtc.Value).TotalMilliseconds >= 2500)
+                    {
+                        _bufDeadHosts.Add(ch);
+                    }
                 }
             }
             foreach (IntPtr ch in _bufDeadHosts)
@@ -2237,7 +2258,7 @@ namespace MiniScreenHelper
 
                     int count = TotalActiveCount;
                     json = string.Format(
-                        "{{\"ok\":true,\"version\":\"3.6.0\",\"windowCount\":{0},\"hostedCount\":{1},\"pipDetected\":{2},\"topmostLock\":{3},\"dwmOverlayMode\":{4},\"forceDwmLayer\":{5},\"clickThrough\":{6},\"opacityPercent\":{7},\"autostart\":{8},\"raiseCount\":{9}}}",
+                        "{{\"ok\":true,\"version\":\"3.7.0\",\"windowCount\":{0},\"hostedCount\":{1},\"pipDetected\":{2},\"topmostLock\":{3},\"dwmOverlayMode\":{4},\"forceDwmLayer\":{5},\"clickThrough\":{6},\"opacityPercent\":{7},\"autostart\":{8},\"raiseCount\":{9}}}",
                         count,
                         _hosts.Count,
                         count > 0 ? "true" : "false",

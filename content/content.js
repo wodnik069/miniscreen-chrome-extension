@@ -23,6 +23,7 @@
   let inMiniWindow = false;
   let miniVideoFrameId = 0;
   let currentMiniTag = '[MiniScreen]';
+  let miniAutoEco = false;
   let activePlayerEl = null;
   let titleObserver = null;
   let metricsDebounceTimer = null;
@@ -519,6 +520,12 @@
     for (const el of document.querySelectorAll('[data-miniscreen-ancestor]')) {
       el.removeAttribute('data-miniscreen-ancestor');
     }
+    for (const el of document.querySelectorAll('[data-miniscreen-video-wrap]')) {
+      el.removeAttribute('data-miniscreen-video-wrap');
+    }
+    for (const el of document.querySelectorAll('[data-miniscreen-video]')) {
+      el.removeAttribute('data-miniscreen-video');
+    }
     activePlayerEl = null;
   }
 
@@ -589,7 +596,46 @@
         visibility: visible !important;
         pointer-events: auto !important;
         contain: layout style size !important;
+      }
+      /* Apply brightness filter ONLY when dimmed (< 100%) so 100% brightness keeps
+         zero-copy DirectComposition GPU video overlays (critical for 6-11 streams on iGPU!) */
+      html.miniscreen-mini.miniscreen-dimmed [data-miniscreen-player] {
         filter: brightness(var(--ms-bright, 1)) !important;
+      }
+      /* Fix YouTube .html5-video-container (height: 0px by default!) and any wrapper-based player
+         so absolute <video> never collapses to 0px height or gets shifted off-screen by inline top/left! */
+      html.miniscreen-mini [data-miniscreen-video-wrap],
+      html.miniscreen-mini [data-miniscreen-player] .html5-video-container {
+        width: 100% !important;
+        height: 100% !important;
+        max-width: 100% !important;
+        max-height: 100% !important;
+        min-width: 0 !important;
+        min-height: 0 !important;
+        top: 0 !important;
+        left: 0 !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        transform: none !important;
+      }
+      html.miniscreen-mini [data-miniscreen-player] video[data-miniscreen-video],
+      html.miniscreen-mini [data-miniscreen-player] video.html5-main-video {
+        position: absolute !important;
+        inset: 0 !important;
+        top: 0 !important;
+        left: 0 !important;
+        right: 0 !important;
+        bottom: 0 !important;
+        width: 100% !important;
+        height: 100% !important;
+        max-width: 100% !important;
+        max-height: 100% !important;
+        min-width: 0 !important;
+        min-height: 0 !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        transform: none !important;
+        object-fit: var(--ms-fit, contain) !important;
       }
       html.miniscreen-mini [data-miniscreen-player] video {
         width: 100% !important;
@@ -662,17 +708,24 @@
 
   function isTaggedPlayerHealthy() {
     if (!activePlayerEl || !activePlayerEl.isConnected) return false;
+    const r = activePlayerEl.getBoundingClientRect();
+    if (r.width < 100 || r.height < 80) return false;
     if (miniVideoFrameId === 0) {
-      const hasVid =
-        activePlayerEl.tagName === 'VIDEO' || Boolean(activePlayerEl.querySelector('video'));
-      if (!hasVid) return false;
+      const vid =
+        activePlayerEl.tagName === 'VIDEO'
+          ? activePlayerEl
+          : activePlayerEl.querySelector('video[data-miniscreen-video]') ||
+            activePlayerEl.querySelector('video');
+      if (!vid || !vid.isConnected) return false;
+      if (!vid.hasAttribute('data-miniscreen-video')) return false;
+      const vr = vid.getBoundingClientRect();
+      if (vr.width < 80 || vr.height < 45) return false;
     } else {
       const hasFrame =
         activePlayerEl.tagName === 'IFRAME' || Boolean(activePlayerEl.querySelector('iframe'));
       if (!hasFrame) return false;
     }
-    const r = activePlayerEl.getBoundingClientRect();
-    return r.width >= 100 && r.height >= 80;
+    return true;
   }
 
   function tagPlayerForCinema() {
@@ -702,6 +755,14 @@
 
     activePlayerEl = target;
     target.setAttribute('data-miniscreen-player', '1');
+    if (video && video.isConnected && (video === target || target.contains(video))) {
+      video.setAttribute('data-miniscreen-video', '1');
+      let wrap = video.parentElement;
+      while (wrap && wrap !== target && wrap !== document.documentElement) {
+        wrap.setAttribute('data-miniscreen-video-wrap', '1');
+        wrap = wrap.parentElement;
+      }
+    }
     let p = target.parentElement;
     while (p && p !== document.documentElement) {
       p.setAttribute('data-miniscreen-ancestor', '1');
@@ -915,11 +976,12 @@
     }
   }
 
-  function enterMiniWindowMode(videoFrameId = 0, miniTag = '[MiniScreen]') {
+  function enterMiniWindowMode(videoFrameId = 0, miniTag = '[MiniScreen]', forceEco = false) {
     inMiniWindow = true;
     isInteractingMini = false;
     miniVideoFrameId = typeof videoFrameId === 'number' ? videoFrameId : 0;
     currentMiniTag = miniTag || '[MiniScreen]';
+    miniAutoEco = Boolean(forceEco || settings.ecoMode);
 
     // Always hide the normal-tab "Мини-окно" hover pill in ALL frames (including iframes!)
     removeStaleOverlayHosts();
@@ -938,13 +1000,21 @@
     setMiniHudEnabled(true);
     showMiniHud();
 
-    // Optional Eco Mode: automatically lower stream decode to <= 480p inside small mini-windows!
-    if (settings.ecoMode) {
-      setTimeout(() => {
-        if (!inMiniWindow) return;
-        if (miniVideoFrameId === 0) requestMainWorld('SET_ECO_QUALITY');
-        else relayToVideoFrame({ type: 'SET_ECO_QUALITY' });
-      }, 300);
+    // Safe staggered Eco Mode (when user enabled Eco Mode OR 5+ mini-windows are open simultaneously
+    // to protect AMD/Intel/NVIDIA hardware decoders & VRAM from 1080p60 x 10 overload!)
+    if (miniAutoEco) {
+      let ecoApplied = false;
+      const tryApplyEco = async () => {
+        if (!inMiniWindow || ecoApplied) return;
+        const res =
+          miniVideoFrameId === 0
+            ? await requestMainWorld('SET_ECO_QUALITY')
+            : await relayToVideoFrame({ type: 'SET_ECO_QUALITY' });
+        if (res && res.ok) ecoApplied = true;
+      };
+      for (const delay of [450, 1300, 2600]) {
+        setTimeout(tryApplyEco, delay);
+      }
     }
 
     reportMiniWindowMetrics();
@@ -955,9 +1025,9 @@
     };
     triggerResize();
 
-    // Self-healing retries for background/throttled tabs (e.g. 6th/7th simultaneous stream)
-    // and sites that remount their React player on narrow <768px mobile layout transitions
-    for (const delay of [160, 450, 1000, 2100]) {
+    // Self-healing retries for background/throttled tabs (e.g. 6th-11th simultaneous stream)
+    // and sites that remount their React/Polymer player on narrow <768px layout transitions
+    for (const delay of [160, 450, 1000, 2100, 4000, 7000]) {
       setTimeout(() => {
         if (!inMiniWindow) return;
         ensureMiniPlayerReady();
@@ -970,7 +1040,9 @@
   }
 
   function exitMiniWindowMode() {
+    const shouldRestoreEco = Boolean(settings.ecoMode || miniAutoEco);
     inMiniWindow = false;
+    miniAutoEco = false;
     isInteractingMini = false;
     if (hoverPill) hoverPill.style.display = '';
     if (window !== window.top) return;
@@ -982,6 +1054,7 @@
     miniOpacity = 100;
     document.documentElement.style.removeProperty('--ms-fit');
     document.documentElement.style.removeProperty('--ms-bright');
+    document.documentElement.classList.remove('miniscreen-dimmed');
     document.documentElement.classList.remove('miniscreen-mini');
     clearCinemaTags();
     restoreHeavySitePanels();
@@ -992,7 +1065,7 @@
     hideHoverButton(true);
     updateHoverButtonLabel();
 
-    if (settings.ecoMode) {
+    if (shouldRestoreEco) {
       if (miniVideoFrameId === 0) requestMainWorld('RESTORE_QUALITY');
       else relayToVideoFrame({ type: 'RESTORE_QUALITY' });
     }
@@ -1041,6 +1114,7 @@
     document.documentElement.style.setProperty('--ms-fit', fit === 'cover' ? 'cover' : 'contain');
     const bVal = Math.max(40, Math.min(100, Number(brightness) || 100)) / 100;
     document.documentElement.style.setProperty('--ms-bright', String(bVal));
+    document.documentElement.classList.toggle('miniscreen-dimmed', bVal < 0.99);
     if (window !== window.top) {
       const v = findBestVideo();
       if (v) v.style.objectFit = fit === 'cover' ? 'cover' : 'contain';
@@ -1489,6 +1563,17 @@
     const sep = document.createElement('span');
     sep.className = 'ms-bar-sep';
 
+    const reloadBtn = document.createElement('button');
+    reloadBtn.type = 'button';
+    reloadBtn.className = 'ms-bar-btn ms-reload-btn';
+    reloadBtn.setAttribute('title', 'Перезагрузить видео / стрим (если сбой или завис)');
+    reloadBtn.innerHTML = `
+      <svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+        <polyline points="23 4 23 10 17 10"></polyline>
+        <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
+      </svg>
+    `;
+
     gearBtn = document.createElement('button');
     gearBtn.type = 'button';
     gearBtn.className = 'ms-bar-btn ms-gear-btn';
@@ -1524,6 +1609,7 @@
 
     miniBar.appendChild(dragHandle);
     miniBar.appendChild(sep);
+    miniBar.appendChild(reloadBtn);
     miniBar.appendChild(gearBtn);
     miniBar.appendChild(returnBtn);
     miniBar.appendChild(closeBtn);
@@ -1657,6 +1743,16 @@
     });
 
     gearBtn.addEventListener('mousedown', (e) => e.stopPropagation());
+    reloadBtn.addEventListener('mousedown', (e) => e.stopPropagation());
+    reloadBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      closeMiniGear();
+      try {
+        location.reload();
+      } catch (_) {}
+    });
+
     gearBtn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -2354,21 +2450,26 @@
     }, 450);
   }
 
-  document.addEventListener(
-    'play',
-    (e) => {
-      if (e.target && e.target.tagName === 'VIDEO') {
-        primaryKnownVideo = e.target;
-        videoLastPlayingAt.set(e.target, Date.now());
-        unlockVideo(e.target);
-        if (inMiniWindow && window === window.top && !isTaggedPlayerHealthy()) {
-          ensureMiniPlayerReady();
-        }
-        reportStateToBackground(true);
+  const onVideoReadyEvent = (e) => {
+    if (e.target && e.target.tagName === 'VIDEO') {
+      primaryKnownVideo = e.target;
+      if (e.type === 'play') videoLastPlayingAt.set(e.target, Date.now());
+      unlockVideo(e.target);
+      if (inMiniWindow && window === window.top && !isTaggedPlayerHealthy()) {
+        ensureMiniPlayerReady();
       }
-    },
-    true
-  );
+      if (e.type === 'play') reportStateToBackground(true);
+    }
+  };
+  document.addEventListener('play', onVideoReadyEvent, true);
+  document.addEventListener('loadeddata', onVideoReadyEvent, true);
+  document.addEventListener('canplay', onVideoReadyEvent, true);
+  window.addEventListener('yt-navigate-finish', () => {
+    if (inMiniWindow && window === window.top) {
+      setTimeout(() => ensureMiniPlayerReady(), 120);
+      setTimeout(() => ensureMiniPlayerReady(), 600);
+    }
+  });
 
   const observer = new MutationObserver((mutations) => {
     // Skip high-frequency Twitch/Kick chat DOM churn once video & player are healthy!
@@ -2413,7 +2514,11 @@
     if (!message || !message.type) return;
 
     if (message.type === 'ENTER_MINI_WINDOW_MODE') {
-      enterMiniWindowMode(message.videoFrameId || 0, message.miniTag || '[MiniScreen]');
+      enterMiniWindowMode(
+        message.videoFrameId || 0,
+        message.miniTag || '[MiniScreen]',
+        Boolean(message.forceEco)
+      );
       sendResponse({ ok: true });
       return;
     }
@@ -2585,7 +2690,13 @@
     try {
       chrome.runtime.sendMessage({ type: 'GET_TAB_MINI_STATE' }, (res) => {
         if (chrome.runtime.lastError || !res) return;
-        if (res.inMiniWindow) enterMiniWindowMode(res.videoFrameId || 0, res.miniTag || '[MiniScreen]');
+        if (res.inMiniWindow) {
+          enterMiniWindowMode(
+            res.videoFrameId || 0,
+            res.miniTag || '[MiniScreen]',
+            Boolean(res.forceEco)
+          );
+        }
       });
     } catch (_) {}
     scanVideosDebounced();

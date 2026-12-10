@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const MAIN_VERSION = '3.6.0';
+  const MAIN_VERSION = '3.7.0';
   if (window.__miniScreenMainVersion === MAIN_VERSION) return;
   window.__miniScreenMainVersion = MAIN_VERSION;
 
@@ -491,7 +491,9 @@
           const list = p.getQualities() || [];
           const match = list.find((q) => formatIvsLabel(q) === qualityId);
           if (!match) return { ok: false, reason: 'not-found' };
-          if (typeof p.setAutoQualityMode === 'function') p.setAutoQualityMode(false);
+          if (typeof p.setAutoQualityMode === 'function') {
+            try { p.setAutoQualityMode(false); } catch (_) {}
+          }
           p.setQuality(match);
         }
         return { ok: true, state: getQualityState() };
@@ -619,6 +621,11 @@
   }
 
   function applyEcoQuality() {
+    const v = findBestVideoMain();
+    // Avoid disturbing a player whose manifest/decoder hasn't settled yet (wait for readyState >= 2)
+    if (v && v.readyState < 2 && !(v.videoWidth > 0)) {
+      return { ok: false, reason: 'not-ready' };
+    }
     const cur = getQualityState();
     if (!cur || !cur.supported) return { ok: false, reason: 'unsupported' };
     const targetId = pickEcoQualityId(cur);
