@@ -1,6 +1,6 @@
 'use strict';
 
-const EXPECTED_WORKER_VERSION = '3.5.1';
+const EXPECTED_WORKER_VERSION = '3.6.0';
 
 const DEFAULT_SETTINGS = {
   windowMode: 'multi', // 'multi' (несколько безрамочных мини-окон) | 'pip' (1 окно Chrome PiP)
@@ -53,6 +53,7 @@ const els = {
   modeBtns: Array.from(document.querySelectorAll('.mode-btn')),
   modeHint: document.getElementById('mode-hint'),
   optEco: document.getElementById('opt-eco'),
+  freeRamBtn: document.getElementById('free-ram-btn'),
   optHoverBtn: document.getElementById('opt-hoverbtn'),
   posRow: document.getElementById('pos-row'),
   posBtns: Array.from(document.querySelectorAll('.pos-btn')),
@@ -637,6 +638,25 @@ for (const btn of els.modeBtns) {
 
 els.optEco.addEventListener('change', () => {
   saveSettings({ ecoMode: els.optEco.checked });
+});
+
+els.freeRamBtn.addEventListener('click', () => {
+  els.freeRamBtn.disabled = true;
+  els.freeRamBtn.textContent = 'Очистка ОЗУ...';
+  chrome.runtime.sendMessage({ type: 'DISCARD_IDLE_TABS' }, (res) => {
+    els.freeRamBtn.disabled = false;
+    els.freeRamBtn.textContent = 'Освободить ОЗУ фоновых вкладок';
+    if (chrome.runtime.lastError || !res || !res.ok) {
+      showFeedback('Не удалось очистить ОЗУ', true);
+      return;
+    }
+    const n = Number(res.discarded || 0);
+    showFeedback(
+      n > 0
+        ? `Освобождена ОЗУ у ${n} фоновых вкладок + сжата память помощника!`
+        : 'Память помощника сжата (лишних фоновых вкладок нет)'
+    );
+  });
 });
 
 els.optHoverBtn.addEventListener('change', () => {

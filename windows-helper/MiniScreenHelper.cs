@@ -243,6 +243,16 @@ namespace MiniScreenHelper
         [DllImport("winmm.dll")]
         public static extern uint timeEndPeriod(uint uPeriod);
 
+        [DllImport("kernel32.dll")]
+        public static extern IntPtr GetCurrentProcess();
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool SetProcessWorkingSetSizeEx(
+            IntPtr hProcess,
+            IntPtr dwMinimumWorkingSetSize,
+            IntPtr dwMaximumWorkingSetSize,
+            uint Flags);
+
         public static long GetExStyle(IntPtr hwnd)
         {
             return IntPtr.Size == 8 ? GetWindowLongPtr64(hwnd, GWL_EXSTYLE).ToInt64() : GetWindowLong32(hwnd, GWL_EXSTYLE);
@@ -835,11 +845,22 @@ namespace MiniScreenHelper
         // Exact viewport metrics reported by content.js per [MiniScreen #N] tag
         private readonly Dictionary<string, ViewportMetrics> _metricsByTag = new Dictionary<string, ViewportMetrics>(StringComparer.OrdinalIgnoreCase);
 
-        // Zero-churn PID -> isBrowser cache + reusable Win32 string buffers (UI thread only)
+        // Zero-churn PID -> isBrowser cache + reusable Win32 buffers & watchdog collections (UI thread only)
         private readonly Dictionary<uint, bool> _pidIsBrowserCache = new Dictionary<uint, bool>();
         private DateTime _pidCacheResetUtc = DateTime.UtcNow;
         private readonly StringBuilder _clsBuf = new StringBuilder(128);
         private readonly StringBuilder _titleBuf = new StringBuilder(256);
+        private readonly Native.EnumWindowsProc _enumWindowsProc;
+        private readonly List<IntPtr> _bufNewPopups = new List<IntPtr>(8);
+        private readonly List<IntPtr> _bufNativePips = new List<IntPtr>(4);
+        private readonly List<IntPtr> _bufDeadHosts = new List<IntPtr>(8);
+        private readonly List<IntPtr> _bufStaleFirstSeen = new List<IntPtr>(8);
+        private readonly List<IntPtr> _bufRemovedNative = new List<IntPtr>(4);
+        private readonly HashSet<IntPtr> _bufSeenPopups = new HashSet<IntPtr>();
+        private readonly HashSet<IntPtr> _bufCurrentNative = new HashSet<IntPtr>();
+        private readonly HashSet<IntPtr> _bufOwnHandles = new HashSet<IntPtr>();
+        private DateTime _lastTrimUtc = DateTime.MinValue;
+        private bool _hadActiveWindows = false;
 
         // VSync-locked DwmFlush() drag & resize worker state
         private volatile bool _isInteracting = false;
@@ -889,6 +910,7 @@ namespace MiniScreenHelper
             Native.RegisterHotKey(_msgWin.Handle, HOTKEY_DWM_OVERLAY, Native.MOD_CONTROL | Native.MOD_ALT | Native.MOD_NOREPEAT, (uint)Keys.O);
 
             _winEventProc = OnWinEvent;
+            _enumWindowsProc = OnEnumWindow;
             uint flags = Native.WINEVENT_OUTOFCONTEXT | Native.WINEVENT_SKIPOWNPROCESS;
             TryHook(Native.EVENT_SYSTEM_FOREGROUND, Native.EVENT_SYSTEM_FOREGROUND, flags);
             TryHook(Native.EVENT_SYSTEM_MINIMIZEEND, Native.EVENT_SYSTEM_MINIMIZEEND, flags);
@@ -901,6 +923,16 @@ namespace MiniScreenHelper
             SyncMenuChecks();
             TickWatchdog(true);
             Application.ApplicationExit += (s, e) => RestoreAllWindows(true);
+
+            // Release one-time startup/JIT pages from Working Set 2.5s after boot (~50 MB -> ~8-12 MB)
+            System.Windows.Forms.Timer startupTrim = new System.Windows.Forms.Timer { Interval = 2500 };
+            startupTrim.Tick += (s, e) =>
+            {
+                startupTrim.Stop();
+                startupTrim.Dispose();
+                TrimWorkingSet(true);
+            };
+            startupTrim.Start();
         }
 
         private void TryHook(uint min, uint max, uint flags)
@@ -1008,7 +1040,7 @@ namespace MiniScreenHelper
             NotifyIcon tray = new NotifyIcon
             {
                 Icon = LoadAppIcon(),
-                Text = "MiniScreen v3.1 — Безрамочные мини-окна",
+                Text = "MiniScreen v3.6 — Безрамочные мини-окна",
                 Visible = true,
                 ContextMenuStrip = menu
             };
@@ -1045,7 +1077,7 @@ namespace MiniScreenHelper
             else
             {
                 _miStatus.Text = "Ожидание мини-окон Chrome...";
-                _tray.Text = "MiniScreen v3.1 — Поверх окон и игр";
+                _tray.Text = "MiniScreen v3.6 — Поверх окон и игр";
             }
         }
 
@@ -1309,6 +1341,35 @@ namespace MiniScreenHelper
             return _clsBuf.ToString();
         }
 
+        private bool IsChromeWidgetWin1(IntPtr hwnd)
+        {
+            _clsBuf.Clear();
+            int len = Native.GetClassName(hwnd, _clsBuf, _clsBuf.Capacity);
+            const string target = "Chrome_WidgetWin_1";
+            if (len != target.Length) return false;
+            for (int i = 0; i < len; i++)
+            {
+                if (char.ToUpperInvariant(_clsBuf[i]) != char.ToUpperInvariant(target[i])) return false;
+            }
+            return true;
+        }
+
+        private void TrimWorkingSet(bool force)
+        {
+            if (!force && (DateTime.UtcNow - _lastTrimUtc).TotalSeconds < 15) return;
+            _lastTrimUtc = DateTime.UtcNow;
+            try
+            {
+                GC.Collect(2, GCCollectionMode.Optimized, false);
+                Native.SetProcessWorkingSetSizeEx(
+                    Native.GetCurrentProcess(),
+                    new IntPtr(-1),
+                    new IntPtr(-1),
+                    0);
+            }
+            catch { }
+        }
+
         private static bool IsMiniPopupTitle(string title)
         {
             if (string.IsNullOrEmpty(title)) return false;
@@ -1366,43 +1427,41 @@ namespace MiniScreenHelper
             return IsBrowserPid(pid);
         }
 
-        private void ScanTopLevelWindows(out List<IntPtr> newPopups, out List<IntPtr> nativePips)
+        private bool OnEnumWindow(IntPtr h, IntPtr lParam)
         {
-            newPopups = new List<IntPtr>();
-            nativePips = new List<IntPtr>();
+            if (!Native.IsWindowVisible(h) || Native.IsIconic(h)) return true;
+            if (IsManagedWindow(h) && !_nativePipWindows.Contains(h)) return true;
 
-            List<IntPtr> popList = newPopups;
-            List<IntPtr> pipList = nativePips;
-
-            Native.EnumWindows((h, l) =>
-            {
-                if (!Native.IsWindowVisible(h) || Native.IsIconic(h)) return true;
-                if (IsManagedWindow(h) && !_nativePipWindows.Contains(h)) return true;
-
-                // Fast class-name pre-filter (~1us) skips 95%+ of desktop windows before PID/DWM checks!
-                if (!GetWindowClass(h).Equals("Chrome_WidgetWin_1", StringComparison.OrdinalIgnoreCase))
-                    return true;
-
-                int cloaked = 0;
-                if (Native.DwmGetWindowAttribute(h, Native.DWMWA_CLOAKED, out cloaked, 4) == 0 && cloaked != 0)
-                    return true;
-
-                uint pid;
-                Native.GetWindowThreadProcessId(h, out pid);
-                if (!IsBrowserPid(pid)) return true;
-
-                string title = GetWindowTitle(h);
-                if (IsMiniPopupTitle(title))
-                {
-                    if (!_hosts.ContainsKey(h)) popList.Add(h);
-                }
-                else if (IsNativePipTitle(title))
-                {
-                    pipList.Add(h);
-                }
-
+            // Zero-allocation class-name pre-filter (~1us) skips 95%+ of desktop windows before PID/DWM checks!
+            if (!IsChromeWidgetWin1(h))
                 return true;
-            }, IntPtr.Zero);
+
+            int cloaked = 0;
+            if (Native.DwmGetWindowAttribute(h, Native.DWMWA_CLOAKED, out cloaked, 4) == 0 && cloaked != 0)
+                return true;
+
+            uint pid;
+            Native.GetWindowThreadProcessId(h, out pid);
+            if (!IsBrowserPid(pid)) return true;
+
+            string title = GetWindowTitle(h);
+            if (IsMiniPopupTitle(title))
+            {
+                if (!_hosts.ContainsKey(h)) _bufNewPopups.Add(h);
+            }
+            else if (IsNativePipTitle(title))
+            {
+                _bufNativePips.Add(h);
+            }
+
+            return true;
+        }
+
+        private void ScanTopLevelWindows()
+        {
+            _bufNewPopups.Clear();
+            _bufNativePips.Clear();
+            Native.EnumWindows(_enumWindowsProc, IntPtr.Zero);
         }
 
         private MiniWindowHost WrapChromePopup(IntPtr chromeHwnd)
@@ -1482,6 +1541,10 @@ namespace MiniScreenHelper
             MiniWindowHost host;
             if (!_hosts.TryGetValue(chromeHwnd, out host)) return;
             _hosts.Remove(chromeHwnd);
+            if (!string.IsNullOrEmpty(host.MiniTag))
+            {
+                _metricsByTag.Remove(host.MiniTag);
+            }
 
             if (host.IsHandleCreated && _interactHostHwnd == host.Handle)
             {
@@ -1672,37 +1735,38 @@ namespace MiniScreenHelper
 
             bool changed = false;
 
-            // 1) Prune dead or returned hosted [MiniScreen #N] windows
-            List<IntPtr> deadHosts = new List<IntPtr>();
+            // 1) Prune dead or returned hosted [MiniScreen #N] windows (zero-alloc reusable buffer)
+            _bufDeadHosts.Clear();
             foreach (var kv in _hosts)
             {
                 IntPtr ch = kv.Key;
                 if (!Native.IsWindow(ch) || !IsMiniPopupTitle(GetWindowTitle(ch)))
                 {
-                    deadHosts.Add(ch);
+                    _bufDeadHosts.Add(ch);
                 }
             }
-            foreach (IntPtr ch in deadHosts)
+            foreach (IntPtr ch in _bufDeadHosts)
             {
                 ReleaseHost(ch);
                 changed = true;
             }
 
             // 2) Discover new top-level [MiniScreen #N] popups & native Chrome PiP windows
-            List<IntPtr> newPopups;
-            List<IntPtr> nativePips;
-            ScanTopLevelWindows(out newPopups, out nativePips);
+            ScanTopLevelWindows();
 
-            HashSet<IntPtr> seenNewPopups = new HashSet<IntPtr>(newPopups);
-            List<IntPtr> staleFirstSeen = new List<IntPtr>();
+            _bufSeenPopups.Clear();
+            for (int i = 0; i < _bufNewPopups.Count; i++) _bufSeenPopups.Add(_bufNewPopups[i]);
+
+            _bufStaleFirstSeen.Clear();
             foreach (IntPtr k in _firstSeenUtc.Keys)
             {
-                if (!seenNewPopups.Contains(k)) staleFirstSeen.Add(k);
+                if (!_bufSeenPopups.Contains(k)) _bufStaleFirstSeen.Add(k);
             }
-            foreach (IntPtr k in staleFirstSeen) _firstSeenUtc.Remove(k);
+            for (int i = 0; i < _bufStaleFirstSeen.Count; i++) _firstSeenUtc.Remove(_bufStaleFirstSeen[i]);
 
-            foreach (IntPtr ch in newPopups)
+            for (int i = 0; i < _bufNewPopups.Count; i++)
             {
+                IntPtr ch = _bufNewPopups[i];
                 DateTime seenAt;
                 if (!_firstSeenUtc.TryGetValue(ch, out seenAt))
                 {
@@ -1722,45 +1786,61 @@ namespace MiniScreenHelper
             }
 
             // Reconcile native Chrome PiP windows
-            HashSet<IntPtr> currentNativeSet = new HashSet<IntPtr>(nativePips);
-            List<IntPtr> removedNative = new List<IntPtr>();
+            _bufCurrentNative.Clear();
+            for (int i = 0; i < _bufNativePips.Count; i++) _bufCurrentNative.Add(_bufNativePips[i]);
+
+            _bufRemovedNative.Clear();
             foreach (IntPtr prev in _nativePipWindows)
             {
-                if (!currentNativeSet.Contains(prev))
+                if (!_bufCurrentNative.Contains(prev))
                 {
-                    removedNative.Add(prev);
+                    _bufRemovedNative.Add(prev);
                     changed = true;
                 }
             }
-            foreach (IntPtr prev in removedNative)
+            for (int i = 0; i < _bufRemovedNative.Count; i++)
             {
+                IntPtr prev = _bufRemovedNative[i];
                 _nativePipWindows.Remove(prev);
                 RestoreNativePip(prev, true);
             }
-            foreach (IntPtr nh in nativePips)
+            for (int i = 0; i < _bufNativePips.Count; i++)
             {
-                if (_nativePipWindows.Add(nh)) changed = true;
+                if (_nativePipWindows.Add(_bufNativePips[i])) changed = true;
             }
 
             if (changed) SyncMenuChecks();
             // Adaptive ultra-low-CPU polling: 1000ms idle (0 windows), 450ms when active.
             // New windows still attach instantly (<150ms) via HTTP /pip-state & /window-metrics,
             // and game clicks still raise instantly (0ms) via EVENT_SYSTEM_FOREGROUND WinEvent hook!
-            int desiredInterval = TotalActiveCount > 0 ? 450 : 1000;
+            int activeNow = TotalActiveCount;
+            int desiredInterval = activeNow > 0 ? 450 : 1000;
             if (_watchdog.Interval != desiredInterval) _watchdog.Interval = desiredInterval;
-            if (TotalActiveCount == 0) return;
+            if (activeNow == 0)
+            {
+                if (_hadActiveWindows)
+                {
+                    _hadActiveWindows = false;
+                    _metricsByTag.Clear();
+                    TrimWorkingSet(false);
+                }
+                return;
+            }
+            _hadActiveWindows = true;
 
             // Build set of all our own handles so mini-windows never fight each other in Z-order
-            HashSet<IntPtr> ownHandles = new HashSet<IntPtr>(_nativePipWindows);
+            _bufOwnHandles.Clear();
+            foreach (IntPtr nh in _nativePipWindows) _bufOwnHandles.Add(nh);
             foreach (var host in _hosts.Values)
             {
-                if (host.IsHandleCreated) ownHandles.Add(host.Handle);
-                ownHandles.Add(host.ChromeHwnd);
+                if (host.IsHandleCreated) _bufOwnHandles.Add(host.Handle);
+                _bufOwnHandles.Add(host.ChromeHwnd);
             }
             foreach (var ov in _dwmOverlays.Values)
             {
-                if (ov.IsHandleCreated) ownHandles.Add(ov.Handle);
+                if (ov.IsHandleCreated) _bufOwnHandles.Add(ov.Handle);
             }
+            HashSet<IntPtr> ownHandles = _bufOwnHandles;
 
             IntPtr fg = Native.GetForegroundWindow();
             bool browserActive = IsBrowserWindow(fg);
@@ -2135,6 +2215,10 @@ namespace MiniScreenHelper
                         int? op = ParseIntField(body, "opacityPercent");
                         SetConfig(tLock, dwmMode, dwmLayer, click, op);
                     }
+                    else if (path == "/trim-memory" && req.HttpMethod == "POST")
+                    {
+                        TrimWorkingSet(true);
+                    }
                     else if (path == "/shutdown" && req.HttpMethod == "POST")
                     {
                         RestoreAllWindows(true);
@@ -2153,7 +2237,7 @@ namespace MiniScreenHelper
 
                     int count = TotalActiveCount;
                     json = string.Format(
-                        "{{\"ok\":true,\"version\":\"3.5.0\",\"windowCount\":{0},\"hostedCount\":{1},\"pipDetected\":{2},\"topmostLock\":{3},\"dwmOverlayMode\":{4},\"forceDwmLayer\":{5},\"clickThrough\":{6},\"opacityPercent\":{7},\"autostart\":{8},\"raiseCount\":{9}}}",
+                        "{{\"ok\":true,\"version\":\"3.6.0\",\"windowCount\":{0},\"hostedCount\":{1},\"pipDetected\":{2},\"topmostLock\":{3},\"dwmOverlayMode\":{4},\"forceDwmLayer\":{5},\"clickThrough\":{6},\"opacityPercent\":{7},\"autostart\":{8},\"raiseCount\":{9}}}",
                         count,
                         _hosts.Count,
                         count > 0 ? "true" : "false",

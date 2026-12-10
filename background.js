@@ -1,6 +1,6 @@
 'use strict';
 
-const WORKER_VERSION = '3.5.1';
+const WORKER_VERSION = '3.6.0';
 const DEFAULT_SETTINGS = {
   windowMode: 'multi', // 'multi' (несколько безрамочных мини-окон) | 'pip' (1 окно Chrome PiP)
   showHoverButton: true,
@@ -470,6 +470,13 @@ async function openMiniWindowForTab(tabId, frameId = 0, screenHint = null, focus
     await chrome.tabs.update(tabId, { pinned: false }).catch(() => {});
   }
 
+  // Collapse desktop chat/sidebars BEFORE Chrome shrinks the tab to 494x342 so desktop
+  // collapse buttons (Twitch/Kick) are still mounted and unmount React chat + WS immediately!
+  await Promise.race([
+    chrome.tabs.sendMessage(tabId, { type: 'PREPARE_MINI_RAM' }, { frameId: 0 }).catch(() => {}),
+    new Promise((r) => setTimeout(r, 60)),
+  ]);
+
   // Tier 1: compact popup moving live tab (zero reload)
   popupWin = await tryCreate({
     tabId,
@@ -535,6 +542,7 @@ async function openMiniWindowForTab(tabId, frameId = 0, screenHint = null, focus
   }
 
   if (!popupWin || typeof popupWin.id !== 'number') {
+    chrome.tabs.sendMessage(tabId, { type: 'RESTORE_MINI_RAM' }, { frameId: 0 }).catch(() => {});
     return { ok: false, message: lastErr || 'Не удалось создать мини-окно' };
   }
 
@@ -1339,6 +1347,29 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (message.type === 'HELPER_PIN_NOW') {
     helperRequest('/pin-now', 'POST', { forceRescan: true }).then((res) => sendResponse(res));
+    return true;
+  }
+
+  if (message.type === 'DISCARD_IDLE_TABS') {
+    (async () => {
+      await hydrateSessionState();
+      const allTabs = await chrome.tabs.query({});
+      let discarded = 0;
+      for (const t of allTabs) {
+        if (!t || !t.id) continue;
+        if (t.active || t.audible || t.pinned || t.discarded) continue;
+        if (miniWindows.has(t.id)) continue;
+        if (activePipTarget && activePipTarget.tabId === t.id) continue;
+        if (!isInjectableUrl(t.url)) continue;
+        try {
+          await chrome.tabs.discard(t.id);
+          tabBestFrame.delete(t.id);
+          discarded++;
+        } catch (_) {}
+      }
+      await helperRequest('/trim-memory', 'POST', {}).catch(() => {});
+      sendResponse({ ok: true, discarded });
+    })().catch((err) => sendResponse({ ok: false, message: String(err) }));
     return true;
   }
 

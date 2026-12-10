@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const MAIN_VERSION = '3.5.0';
+  const MAIN_VERSION = '3.6.0';
   if (window.__miniScreenMainVersion === MAIN_VERSION) return;
   window.__miniScreenMainVersion = MAIN_VERSION;
 
@@ -217,6 +217,7 @@
 
   let cachedEngine = null;
   let cachedEngineAt = 0;
+  let cachedEngineClearTimer = null;
 
   function findEngineInstance() {
     if (cachedEngine && Date.now() - cachedEngineAt < 2000) {
@@ -225,6 +226,11 @@
     const found = findEngineInstanceUncached();
     cachedEngine = found;
     cachedEngineAt = Date.now();
+    // Auto-release strong reference after 2.5s so old SPA player/React fibers can be GC'd!
+    clearTimeout(cachedEngineClearTimer);
+    cachedEngineClearTimer = setTimeout(() => {
+      cachedEngine = null;
+    }, 2500);
     return found;
   }
 

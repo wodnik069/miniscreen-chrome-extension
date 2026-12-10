@@ -751,6 +751,170 @@
     }
   }
 
+  // RAM-saving state: tracks auto-collapsed chat/sidebars & suspended YouTube chat iframe
+  // using primitives only (ZERO strong DOM refs!) so unmounted React/Vue trees are GC'd immediately!
+  let autoCollapsedTwitchChat = false;
+  let autoCollapsedTwitchSide = false;
+  let autoCollapsedKickChat = false;
+  let savedYoutubeChatSrc = '';
+
+  function findKickChatToggleButton(mode) {
+    const btns = document.querySelectorAll('button[aria-label], button[data-testid], button[title]');
+    const actionRe =
+      mode === 'collapse'
+        ? /collapse|hide|close|toggle|сверн|скр/i
+        : /expand|show|open|toggle|разверн|показ|откр/i;
+    for (const b of btns) {
+      const meta = `${b.getAttribute('aria-label') || ''} ${b.getAttribute('data-testid') || ''} ${b.getAttribute('title') || ''}`;
+      if (
+        /chat|чат/i.test(meta) &&
+        actionRe.test(meta) &&
+        !/send|отправ|emote|смайл|gift|sub|подар|правил|rule|mod|модер|pin|закреп|setting|настрой/i.test(meta)
+      ) {
+        return b;
+      }
+    }
+    return null;
+  }
+
+  function collapseHeavySitePanels() {
+    if (window !== window.top) return;
+    try {
+      // 1. Twitch: officially collapse chatroom & left sidebar (unmounts React chat + 7TV/BTTV + disconnects chat WS!)
+      if (hostname.endsWith('twitch.tv')) {
+        const chatVisible = Boolean(
+          document.querySelector(
+            '[data-a-target="chat-scroller"], [data-test-selector="chat-room-component-layout"], .chat-room__content'
+          )
+        );
+        const chatToggle = document.querySelector(
+          'button[data-a-target="right-column__toggle-collapse-btn"]'
+        );
+        if (chatVisible && chatToggle && !autoCollapsedTwitchChat) {
+          chatToggle.click();
+          autoCollapsedTwitchChat = true;
+        }
+
+        const sideNav = document.querySelector('[data-test-selector="side-nav"], .side-nav');
+        const sideToggle = document.querySelector(
+          'button[data-a-target="side-nav-arrow-tooltip"], button[data-test-selector="side-nav-toggle-button"]'
+        );
+        if (sideNav && sideToggle && !autoCollapsedTwitchSide) {
+          const sr = sideNav.getBoundingClientRect();
+          if (sr.width > 80 || sideToggle.getAttribute('aria-expanded') === 'true') {
+            sideToggle.click();
+            autoCollapsedTwitchSide = true;
+          }
+        }
+      }
+
+      // 2. Kick: officially collapse live chatroom (unmounts Kick chat React tree + frees emote bitmaps & WS!)
+      if (hostname.endsWith('kick.com')) {
+        const chatRoom = document.querySelector(
+          '#channel-chatroom, [data-testid="chatroom"], [id*="chatroom" i]'
+        );
+        if (chatRoom && chatRoom.getBoundingClientRect().width > 100 && !autoCollapsedKickChat) {
+          const btn = findKickChatToggleButton('collapse');
+          if (btn) {
+            btn.click();
+            autoCollapsedKickChat = true;
+          }
+        }
+      }
+
+      // 3. YouTube: suspend live chat iframe#chatframe (instantly frees 100-180 MB of separate chat renderer RAM!)
+      if (hostname.endsWith('youtube.com')) {
+        const chatFrame = document.querySelector('iframe#chatframe');
+        if (chatFrame && chatFrame.src && chatFrame.src !== 'about:blank' && !savedYoutubeChatSrc) {
+          savedYoutubeChatSrc = chatFrame.src;
+          chatFrame.src = 'about:blank';
+        }
+      }
+    } catch (_) {}
+  }
+
+  function restoreHeavySitePanels(isRetry = false) {
+    if (window !== window.top || inMiniWindow) return;
+    let needRetry = false;
+    try {
+      if (autoCollapsedTwitchChat) {
+        const chatPresent = Boolean(
+          document.querySelector(
+            '[data-a-target="chat-scroller"], [data-test-selector="chat-room-component-layout"]'
+          )
+        );
+        if (chatPresent) {
+          autoCollapsedTwitchChat = false;
+        } else {
+          const chatToggle = document.querySelector(
+            'button[data-a-target="right-column__toggle-collapse-btn"]'
+          );
+          if (chatToggle) {
+            chatToggle.click();
+            autoCollapsedTwitchChat = false;
+          } else {
+            needRetry = true;
+          }
+        }
+      }
+
+      if (autoCollapsedTwitchSide) {
+        const sideNav = document.querySelector('[data-test-selector="side-nav"], .side-nav');
+        const sideToggle = document.querySelector(
+          'button[data-a-target="side-nav-arrow-tooltip"], button[data-test-selector="side-nav-toggle-button"]'
+        );
+        if (sideToggle) {
+          const collapsed =
+            sideToggle.getAttribute('aria-expanded') === 'false' ||
+            !sideNav ||
+            sideNav.getBoundingClientRect().width <= 80;
+          if (collapsed) sideToggle.click();
+          autoCollapsedTwitchSide = false;
+        } else {
+          needRetry = true;
+        }
+      }
+
+      if (autoCollapsedKickChat) {
+        const chatRoom = document.querySelector(
+          '#channel-chatroom, [data-testid="chatroom"], [id*="chatroom" i]'
+        );
+        if (chatRoom && chatRoom.getBoundingClientRect().width > 100) {
+          autoCollapsedKickChat = false;
+        } else {
+          const btn = findKickChatToggleButton('expand');
+          if (btn) {
+            btn.click();
+            autoCollapsedKickChat = false;
+          } else {
+            needRetry = true;
+          }
+        }
+      }
+
+      if (savedYoutubeChatSrc) {
+        const frame = document.querySelector('iframe#chatframe');
+        if (frame) {
+          frame.src = savedYoutubeChatSrc;
+          savedYoutubeChatSrc = '';
+        } else if (!isRetry) {
+          needRetry = true;
+        } else {
+          savedYoutubeChatSrc = '';
+        }
+      }
+    } catch (_) {}
+
+    if (needRetry && !isRetry) {
+      setTimeout(() => restoreHeavySitePanels(true), 300);
+    } else if (isRetry) {
+      autoCollapsedTwitchChat = false;
+      autoCollapsedTwitchSide = false;
+      autoCollapsedKickChat = false;
+      savedYoutubeChatSrc = '';
+    }
+  }
+
   function enterMiniWindowMode(videoFrameId = 0, miniTag = '[MiniScreen]') {
     inMiniWindow = true;
     isInteractingMini = false;
@@ -765,6 +929,7 @@
     if (window !== window.top) return;
 
     ensureCinemaStyle();
+    collapseHeavySitePanels();
     tagPlayerForCinema();
     watchMiniTitle();
     ensureOverlayUI();
@@ -819,6 +984,7 @@
     document.documentElement.style.removeProperty('--ms-bright');
     document.documentElement.classList.remove('miniscreen-mini');
     clearCinemaTags();
+    restoreHeavySitePanels();
     const style = document.getElementById(CINEMA_STYLE_ID);
     if (style) style.remove();
     removeMiniTitle();
@@ -2170,6 +2336,14 @@
     if (scanTimer) return;
     scanTimer = setTimeout(() => {
       scanTimer = null;
+      // Prune stale detached references so old DOM/React subtrees can be GC'd cleanly
+      if (primaryKnownVideo && !primaryKnownVideo.isConnected) primaryKnownVideo = null;
+      if (hoveredVideo && !hoveredVideo.isConnected) hoveredVideo = null;
+      if (activePipVideo && !activePipVideo.isConnected) activePipVideo = null;
+      for (const pv of Array.from(pendingRestoreVideos)) {
+        if (!pv.isConnected) pendingRestoreVideos.delete(pv);
+      }
+
       const vids = collectVideos(document);
       for (const v of vids) unlockVideo(v);
       if (vids.length > 0) primaryKnownVideo = vids[0];
@@ -2220,7 +2394,14 @@
     }
   });
 
-  if (document.documentElement) {
+  // Avoid allocating MutationObserver in tiny ad/tracking sub-frames that have no videos!
+  const isTinySubframe =
+    window !== window.top &&
+    window.innerWidth < 120 &&
+    window.innerHeight < 80 &&
+    document.querySelectorAll('video').length === 0;
+
+  if (document.documentElement && !isTinySubframe) {
     observer.observe(document.documentElement, { childList: true, subtree: true });
   }
 
@@ -2233,6 +2414,18 @@
 
     if (message.type === 'ENTER_MINI_WINDOW_MODE') {
       enterMiniWindowMode(message.videoFrameId || 0, message.miniTag || '[MiniScreen]');
+      sendResponse({ ok: true });
+      return;
+    }
+
+    if (message.type === 'PREPARE_MINI_RAM') {
+      collapseHeavySitePanels();
+      sendResponse({ ok: true });
+      return;
+    }
+
+    if (message.type === 'RESTORE_MINI_RAM') {
+      restoreHeavySitePanels();
       sendResponse({ ok: true });
       return;
     }
@@ -2386,13 +2579,15 @@
     return true;
   }
 
-  // Boot (all frames check mini-window state so iframe players never show the hover pill inside mini-windows)
+  // Boot (skip IPC in tiny ad/tracking sub-frames with zero videos to save memory)
   loadSettings();
-  try {
-    chrome.runtime.sendMessage({ type: 'GET_TAB_MINI_STATE' }, (res) => {
-      if (chrome.runtime.lastError || !res) return;
-      if (res.inMiniWindow) enterMiniWindowMode(res.videoFrameId || 0, res.miniTag || '[MiniScreen]');
-    });
-  } catch (_) {}
-  scanVideosDebounced();
+  if (!isTinySubframe) {
+    try {
+      chrome.runtime.sendMessage({ type: 'GET_TAB_MINI_STATE' }, (res) => {
+        if (chrome.runtime.lastError || !res) return;
+        if (res.inMiniWindow) enterMiniWindowMode(res.videoFrameId || 0, res.miniTag || '[MiniScreen]');
+      });
+    } catch (_) {}
+    scanVideosDebounced();
+  }
 })();
