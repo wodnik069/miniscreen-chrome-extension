@@ -1,11 +1,12 @@
 'use strict';
 
-const EXPECTED_WORKER_VERSION = '3.4.1';
+const EXPECTED_WORKER_VERSION = '3.5.0';
 
 const DEFAULT_SETTINGS = {
   windowMode: 'multi', // 'multi' (несколько безрамочных мини-окон) | 'pip' (1 окно Chrome PiP)
   showHoverButton: true,
   buttonPosition: 'top-center',
+  ecoMode: false,
   disabledSites: [],
 };
 
@@ -51,6 +52,7 @@ const els = {
   tabsList: document.getElementById('tabs-list'),
   modeBtns: Array.from(document.querySelectorAll('.mode-btn')),
   modeHint: document.getElementById('mode-hint'),
+  optEco: document.getElementById('opt-eco'),
   optHoverBtn: document.getElementById('opt-hoverbtn'),
   posRow: document.getElementById('pos-row'),
   posBtns: Array.from(document.querySelectorAll('.pos-btn')),
@@ -322,6 +324,7 @@ function renderSettingsUI() {
       ? 'Стандартный режим Chrome — только 1 мини-окно, работает без помощника'
       : 'Открывает 2, 3 и больше чистых мини-окон без рамки браузера одновременно';
 
+  els.optEco.checked = Boolean(settings.ecoMode);
   els.optHoverBtn.checked = Boolean(settings.showHoverButton);
   els.posRow.classList.toggle('hidden', !settings.showHoverButton);
 
@@ -631,6 +634,10 @@ for (const btn of els.modeBtns) {
     saveSettings({ windowMode: btn.dataset.mode });
   });
 }
+
+els.optEco.addEventListener('change', () => {
+  saveSettings({ ecoMode: els.optEco.checked });
+});
 
 els.optHoverBtn.addEventListener('change', () => {
   saveSettings({ showHoverButton: els.optHoverBtn.checked });

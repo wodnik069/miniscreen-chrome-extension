@@ -1,10 +1,11 @@
 'use strict';
 
-const WORKER_VERSION = '3.4.1';
+const WORKER_VERSION = '3.5.0';
 const DEFAULT_SETTINGS = {
   windowMode: 'multi', // 'multi' (несколько безрамочных мини-окон) | 'pip' (1 окно Chrome PiP)
   showHoverButton: true,
   buttonPosition: 'top-center',
+  ecoMode: false,
   disabledSites: [],
   settingsVersion: 6,
 };
@@ -67,20 +68,25 @@ let activePipTarget = null; // { tabId, frameId } | null
 const miniWindows = new Map(); // tabId -> { tabId, windowId, originWindowId, frameId, miniTag, openedAt }
 const tabBestFrame = new Map(); // tabId -> { frameId, playing, inPiP, updatedAt }
 
+let persistTimer = null;
 function persistSessionState() {
   if (!chrome.storage || !chrome.storage.session) return;
-  const mw = {};
-  for (const [k, v] of miniWindows.entries()) mw[String(k)] = v;
-  const bf = {};
-  for (const [k, v] of tabBestFrame.entries()) bf[String(k)] = v;
-  chrome.storage.session
-    .set({
-      activePipTarget: activePipTarget || null,
-      miniWindows: mw,
-      miniSeq,
-      tabBestFrames: bf,
-    })
-    .catch(() => {});
+  if (persistTimer) return;
+  persistTimer = setTimeout(() => {
+    persistTimer = null;
+    const mw = {};
+    for (const [k, v] of miniWindows.entries()) mw[String(k)] = v;
+    const bf = {};
+    for (const [k, v] of tabBestFrame.entries()) bf[String(k)] = v;
+    chrome.storage.session
+      .set({
+        activePipTarget: activePipTarget || null,
+        miniWindows: mw,
+        miniSeq,
+        tabBestFrames: bf,
+      })
+      .catch(() => {});
+  }, 250);
 }
 
 function updateBadge() {
@@ -728,6 +734,7 @@ chrome.runtime.onInstalled.addListener(() => {
       showHoverButton:
         typeof stored.showHoverButton === 'boolean' ? stored.showHoverButton : true,
       buttonPosition: stored.buttonPosition || 'top-center',
+      ecoMode: Boolean(stored.ecoMode),
       disabledSites: Array.isArray(stored.disabledSites) ? stored.disabledSites : [],
       settingsVersion: 6,
     };

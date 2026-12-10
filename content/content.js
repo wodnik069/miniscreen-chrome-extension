@@ -8,6 +8,7 @@
     windowMode: 'multi', // 'multi' (несколько безрамочных мини-окон) | 'pip' (1 окно Chrome PiP)
     showHoverButton: true,
     buttonPosition: 'top-center', // 'top-center' | 'top-right' | 'bottom-right'
+    ecoMode: false, // Авто-снижение качества до 480p в мини-окне для экономии ЦП/GPU в играх
     disabledSites: [],
   };
 
@@ -254,7 +255,6 @@
     };
     video.addEventListener('play', onMediaChange);
     video.addEventListener('playing', onMediaChange);
-    video.addEventListener('timeupdate', markPlaying);
     video.addEventListener('pause', () => reportStateToBackground(false));
     video.addEventListener('ended', () => reportStateToBackground(false));
     video.addEventListener('volumechange', () => reportStateToBackground(false));
@@ -528,6 +528,15 @@
         visibility: hidden !important;
         pointer-events: none !important;
       }
+      /* Deep CPU Optimization: freeze layout, style recalc, CSS animations & 7TV/BTTV emote decoding
+         for all hidden non-player subtrees (live chat, sidebars, comments) without mutating React/Vue DOM! */
+      html.miniscreen-mini body > *:not([data-miniscreen-ancestor]):not([data-miniscreen-player]):not(#miniscreen-pip-host):not([data-radix-popper-content-wrapper]):not([data-floating-ui-portal]):not([role="menu"]):not([role="listbox"]):not(:has([role="menu"])):not(:has([role="listbox"])),
+      html.miniscreen-mini [data-miniscreen-ancestor] > *:not([data-miniscreen-ancestor]):not([data-miniscreen-player]):not(#miniscreen-pip-host):not([data-radix-popper-content-wrapper]):not([data-floating-ui-portal]):not([role="menu"]):not([role="listbox"]):not(:has([role="menu"])):not(:has([role="listbox"])) {
+        content-visibility: hidden !important;
+        contain: strict !important;
+        animation: none !important;
+        transition: none !important;
+      }
       html.miniscreen-mini #miniscreen-pip-host:not([data-miniscreen-hud="active"]) {
         display: none !important;
         visibility: hidden !important;
@@ -567,6 +576,7 @@
         background: #000 !important;
         visibility: visible !important;
         pointer-events: auto !important;
+        contain: layout style size !important;
         filter: brightness(var(--ms-bright, 1)) !important;
       }
       html.miniscreen-mini [data-miniscreen-player] video {
@@ -689,6 +699,25 @@
     setMiniHudEnabled(true);
     showMiniHud();
 
+    // Pause any hidden secondary background preview <video> elements to save CPU/GPU decode
+    const mainVid = findBestVideo();
+    for (const v of collectVideos(document, [], false)) {
+      if (v !== mainVid && !v.paused && (!activePlayerEl || !activePlayerEl.contains(v))) {
+        try {
+          v.pause();
+        } catch (_) {}
+      }
+    }
+
+    // Optional Eco Mode: automatically lower stream decode to <= 480p inside small mini-windows!
+    if (settings.ecoMode) {
+      setTimeout(() => {
+        if (!inMiniWindow) return;
+        if (miniVideoFrameId === 0) requestMainWorld('SET_ECO_QUALITY');
+        else relayToVideoFrame({ type: 'SET_ECO_QUALITY' });
+      }, 250);
+    }
+
     reportMiniWindowMetrics();
     const triggerResize = () => {
       try {
@@ -733,6 +762,11 @@
     setMiniHudEnabled(false);
     hideHoverButton(true);
     updateHoverButtonLabel();
+
+    if (settings.ecoMode) {
+      if (miniVideoFrameId === 0) requestMainWorld('RESTORE_QUALITY');
+      else relayToVideoFrame({ type: 'RESTORE_QUALITY' });
+    }
 
     const triggerResize = () => {
       try {
@@ -830,8 +864,6 @@
         border-radius: 999px;
         border: 1px solid rgba(255, 255, 255, 0.18);
         background: rgba(15, 17, 28, 0.86);
-        backdrop-filter: blur(12px);
-        -webkit-backdrop-filter: blur(12px);
         color: #f8fafc;
         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
         font-size: 12.5px;
@@ -850,6 +882,8 @@
         opacity: 1;
         transform: translateY(0) scale(1);
         visibility: visible;
+        backdrop-filter: blur(12px);
+        -webkit-backdrop-filter: blur(12px);
       }
       .ms-pill:hover {
         background: rgba(24, 27, 46, 0.96);
@@ -927,8 +961,6 @@
         border-radius: 999px;
         border: 1px solid rgba(255, 255, 255, 0.18);
         background: rgba(14, 16, 28, 0.8);
-        backdrop-filter: blur(12px);
-        -webkit-backdrop-filter: blur(12px);
         color: #f8fafc;
         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
         font-size: 11px;
@@ -946,6 +978,8 @@
         opacity: 1;
         transform: translateX(-50%) translateY(0) scale(1);
         visibility: visible;
+        backdrop-filter: blur(12px);
+        -webkit-backdrop-filter: blur(12px);
       }
       .ms-drag-handle {
         display: inline-flex;
@@ -2167,6 +2201,16 @@
       requestMainWorld('SET_QUALITY', { qualityId: message.qualityId }).then((res) =>
         sendResponse(res || { ok: false })
       );
+      return true;
+    }
+
+    if (message.type === 'SET_ECO_QUALITY') {
+      requestMainWorld('SET_ECO_QUALITY').then((res) => sendResponse(res || { ok: false }));
+      return true;
+    }
+
+    if (message.type === 'RESTORE_QUALITY') {
+      requestMainWorld('RESTORE_QUALITY').then((res) => sendResponse(res || { ok: false }));
       return true;
     }
 

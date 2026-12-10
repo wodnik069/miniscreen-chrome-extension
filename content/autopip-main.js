@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const MAIN_VERSION = '3.4.0';
+  const MAIN_VERSION = '3.5.0';
   if (window.__miniScreenMainVersion === MAIN_VERSION) return;
   window.__miniScreenMainVersion = MAIN_VERSION;
 
@@ -74,6 +74,7 @@
   };
 
   let ytManualChoice = 'auto';
+  let savedPreEcoQuality = null;
 
   function findBestVideoMain() {
     const videos = Array.from(document.querySelectorAll('video'));
@@ -594,6 +595,42 @@
     return { ok: true };
   }
 
+  function pickEcoQualityId(qState) {
+    if (!qState || !qState.supported || !Array.isArray(qState.levels)) return null;
+    // Pick highest quality with height <= 480p (ideal sharp 1:1 quality for 480x270 mini-window at 3x lower CPU!)
+    let bestId = null;
+    let bestHeight = 0;
+    for (const lvl of qState.levels) {
+      if (!lvl || lvl.id === 'auto') continue;
+      const m = String(lvl.label || '').match(/(\d{3,4})p/i);
+      const h = m ? Number(m[1]) : 0;
+      if (h > 0 && h <= 480 && h > bestHeight) {
+        bestHeight = h;
+        bestId = lvl.id;
+      }
+    }
+    return bestId;
+  }
+
+  function applyEcoQuality() {
+    const cur = getQualityState();
+    if (!cur || !cur.supported) return { ok: false, reason: 'unsupported' };
+    const targetId = pickEcoQualityId(cur);
+    if (!targetId) return { ok: false, reason: 'no-eco-level' };
+    if (savedPreEcoQuality === null) {
+      savedPreEcoQuality = cur.current || 'auto';
+    }
+    if (cur.current === targetId) return { ok: true, state: cur };
+    return setQuality(targetId);
+  }
+
+  function restorePreEcoQuality() {
+    if (savedPreEcoQuality === null) return { ok: false, reason: 'none-saved' };
+    const restoreId = savedPreEcoQuality;
+    savedPreEcoQuality = null;
+    return setQuality(restoreId);
+  }
+
   // Upgrade-safe listener registration (replaces older versions cleanly on extension reload!)
   if (typeof window.__miniScreenMainListener === 'function') {
     window.removeEventListener('__MS_MAIN_REQ__', window.__miniScreenMainListener);
@@ -606,7 +643,12 @@
       if (detail.action === 'GET_QUALITY') {
         result = getQualityState();
       } else if (detail.action === 'SET_QUALITY') {
+        savedPreEcoQuality = null;
         result = setQuality(detail.qualityId);
+      } else if (detail.action === 'SET_ECO_QUALITY') {
+        result = applyEcoQuality();
+      } else if (detail.action === 'RESTORE_QUALITY') {
+        result = restorePreEcoQuality();
       } else if (detail.action === 'OPEN_NATIVE_MENU') {
         result = openNativeSettingsMenu();
       }

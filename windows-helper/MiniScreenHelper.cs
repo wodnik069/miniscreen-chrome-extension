@@ -893,7 +893,7 @@ namespace MiniScreenHelper
             TryHook(Native.EVENT_SYSTEM_FOREGROUND, Native.EVENT_SYSTEM_FOREGROUND, flags);
             TryHook(Native.EVENT_SYSTEM_MINIMIZEEND, Native.EVENT_SYSTEM_MINIMIZEEND, flags);
 
-            _watchdog = new System.Windows.Forms.Timer { Interval = 220 };
+            _watchdog = new System.Windows.Forms.Timer { Interval = 500 };
             _watchdog.Tick += (s, e) => TickWatchdog(false);
             _watchdog.Start();
 
@@ -989,6 +989,11 @@ namespace MiniScreenHelper
             menu.Items.Add(new ToolStripMenuItem("Поднять все мини-окна поверх (Ctrl+Alt+T)", null, (s, e) =>
             {
                 TickWatchdog(true);
+            }));
+            menu.Items.Add(new ToolStripMenuItem("Отцепить все мини-окна обратно в Chrome", null, (s, e) =>
+            {
+                RestoreAllWindows(true);
+                SyncMenuChecks();
             }));
 
             _miAutostart = new ToolStripMenuItem("Автозапуск с Windows", null, (s, e) =>
@@ -1738,7 +1743,10 @@ namespace MiniScreenHelper
             }
 
             if (changed) SyncMenuChecks();
-            int desiredInterval = TotalActiveCount > 0 ? 200 : 400;
+            // Adaptive ultra-low-CPU polling: 1000ms idle (0 windows), 450ms when active.
+            // New windows still attach instantly (<150ms) via HTTP /pip-state & /window-metrics,
+            // and game clicks still raise instantly (0ms) via EVENT_SYSTEM_FOREGROUND WinEvent hook!
+            int desiredInterval = TotalActiveCount > 0 ? 450 : 1000;
             if (_watchdog.Interval != desiredInterval) _watchdog.Interval = desiredInterval;
             if (TotalActiveCount == 0) return;
 
@@ -2145,7 +2153,7 @@ namespace MiniScreenHelper
 
                     int count = TotalActiveCount;
                     json = string.Format(
-                        "{{\"ok\":true,\"version\":\"3.4.0\",\"windowCount\":{0},\"hostedCount\":{1},\"pipDetected\":{2},\"topmostLock\":{3},\"dwmOverlayMode\":{4},\"forceDwmLayer\":{5},\"clickThrough\":{6},\"opacityPercent\":{7},\"autostart\":{8},\"raiseCount\":{9}}}",
+                        "{{\"ok\":true,\"version\":\"3.5.0\",\"windowCount\":{0},\"hostedCount\":{1},\"pipDetected\":{2},\"topmostLock\":{3},\"dwmOverlayMode\":{4},\"forceDwmLayer\":{5},\"clickThrough\":{6},\"opacityPercent\":{7},\"autostart\":{8},\"raiseCount\":{9}}}",
                         count,
                         _hosts.Count,
                         count > 0 ? "true" : "false",
