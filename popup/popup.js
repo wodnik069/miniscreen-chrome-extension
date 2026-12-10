@@ -1,5 +1,7 @@
 'use strict';
 
+const EXPECTED_WORKER_VERSION = '2.0.1';
+
 const DEFAULT_SETTINGS = {
   showHoverButton: true,
   buttonPosition: 'top-center',
@@ -15,6 +17,8 @@ const els = {
   statusBadge: document.getElementById('status-badge'),
   statusText: document.getElementById('status-text'),
   shortcutsBtn: document.getElementById('shortcuts-btn'),
+  reloadExtBanner: document.getElementById('reload-ext-banner'),
+  reloadExtBtn: document.getElementById('reload-ext-btn'),
   miniSummaryBanner: document.getElementById('mini-summary-banner'),
   miniSummaryText: document.getElementById('mini-summary-text'),
   returnAllBtn: document.getElementById('return-all-btn'),
@@ -264,18 +268,25 @@ function toggleMiniWindowTarget(entry, fromList = false) {
         tabId: entry.tabId,
         frameId: entry.frameId,
         screenHint: getScreenHint(),
+        focusNewWindow: !fromList,
       };
 
   chrome.runtime.sendMessage(msg, (res) => {
-    if (chrome.runtime.lastError || !res || !res.ok) {
-      showFeedback((res && res.message) || 'Не удалось переключить мини-окно', true);
+    const runtimeErr = chrome.runtime.lastError && chrome.runtime.lastError.message;
+    if (runtimeErr || !res || !res.ok) {
+      if (!res && popupState && popupState.workerVersion !== EXPECTED_WORKER_VERSION) {
+        els.reloadExtBanner.classList.remove('hidden');
+        showFeedback('Нажми «Обновить» сверху, чтобы перезагрузить фоновый скрипт расширения!', true);
+        return;
+      }
+      showFeedback((res && res.message) || runtimeErr || 'Не удалось переключить мини-окно', true);
       return;
     }
     showFeedback(
       res.action === 'returned' ? 'Вкладка возвращена обратно' : 'Мини-окно открыто!'
     );
     refreshPopupState();
-    setTimeout(refreshHelperStatus, 250);
+    setTimeout(refreshHelperStatus, 260);
   });
 }
 
@@ -304,6 +315,10 @@ function refreshPopupState() {
   chrome.runtime.sendMessage({ type: 'GET_POPUP_STATE' }, (state) => {
     if (chrome.runtime.lastError || !state) return;
     popupState = state;
+    els.reloadExtBanner.classList.toggle(
+      'hidden',
+      state.workerVersion === EXPECTED_WORKER_VERSION
+    );
     renderHeaderStatus(state);
 
     const primary =
@@ -363,6 +378,10 @@ function updateHelperConfig(payload) {
 // =========================================================================
 // Event Listeners
 // =========================================================================
+
+els.reloadExtBtn.addEventListener('click', () => {
+  chrome.runtime.reload();
+});
 
 els.returnAllBtn.addEventListener('click', () => {
   chrome.runtime.sendMessage({ type: 'RETURN_ALL_MINI_WINDOWS' }, () => {

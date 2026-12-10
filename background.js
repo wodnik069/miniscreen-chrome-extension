@@ -7,6 +7,7 @@ const DEFAULT_SETTINGS = {
   settingsVersion: 4,
 };
 
+const WORKER_VERSION = '2.0.1';
 const HELPER_URL = 'http://127.0.0.1:47891';
 const MINI_WIN_WIDTH = 480;
 const MINI_WIN_HEIGHT = 296;
@@ -196,7 +197,7 @@ async function computeNextWindowBounds(screenHint) {
 }
 
 // Pop a tab out into its OWN independent floating MiniScreen window (zero reload!)
-async function openMiniWindowForTab(tabId, frameId = 0, screenHint = null) {
+async function openMiniWindowForTab(tabId, frameId = 0, screenHint = null, focusNewWindow = true) {
   await hydrateSessionState();
   if (!tabId) return { ok: false, message: 'Вкладка не найдена' };
 
@@ -237,41 +238,117 @@ async function openMiniWindowForTab(tabId, frameId = 0, screenHint = null) {
 
   const originWindowId = tab.windowId;
   const bounds = await computeNextWindowBounds(screenHint);
+  const focused = Boolean(focusNewWindow);
 
-  // Move the live tab into a compact popup window (NO reload, stream stays uninterrupted!)
-  let popupWin;
-  try {
-    popupWin = await chrome.windows.create({
+  // 4-tier resilient creation so Chrome restrictions (bounds/pinned/tab-group/popup) never block multi-window!
+  let popupWin = null;
+  let actualTabId = tabId;
+  let lastErr = '';
+
+  const tryCreate = async (opts) => {
+    try {
+      const w = await chrome.windows.create(opts);
+      if (w && typeof w.id === 'number') return w;
+      lastErr = 'Chrome вернул пустое окно';
+      return null;
+    } catch (e) {
+      lastErr = (e && e.message) || String(e);
+      return null;
+    }
+  };
+
+  // Unpin first if pinned, as Chrome blocks moving pinned tabs into popup windows
+  if (tab.pinned) {
+    await chrome.tabs.update(tabId, { pinned: false }).catch(() => {});
+  }
+
+  // Tier 1: Direct compact popup with target bounds (zero reload)
+  popupWin = await tryCreate({
+    tabId,
+    type: 'popup',
+    left: bounds.left,
+    top: bounds.top,
+    width: bounds.width,
+    height: bounds.height,
+    focused,
+  });
+
+  // Tier 2: Compact popup without initial left/top/focused, then position via update()
+  if (!popupWin) {
+    popupWin = await tryCreate({
       tabId,
+      type: 'popup',
+      width: bounds.width,
+      height: bounds.height,
+    });
+    if (popupWin) {
+      await chrome.windows
+        .update(popupWin.id, {
+          left: bounds.left,
+          top: bounds.top,
+          width: bounds.width,
+          height: bounds.height,
+          focused,
+        })
+        .catch(() => {});
+    }
+  }
+
+  // Tier 3: Compact normal window with live tabId (zero reload)
+  if (!popupWin) {
+    popupWin = await tryCreate({
+      tabId,
+      type: 'normal',
+      left: bounds.left,
+      top: bounds.top,
+      width: bounds.width,
+      height: bounds.height,
+      focused,
+    });
+  }
+
+  // Tier 4: Open URL directly in a new compact popup window if tab cannot be moved
+  if (!popupWin) {
+    popupWin = await tryCreate({
+      url: tab.url,
       type: 'popup',
       left: bounds.left,
       top: bounds.top,
       width: bounds.width,
       height: bounds.height,
-      focused: true,
+      focused,
     });
-  } catch (err) {
-    return { ok: false, message: err.message || 'Не удалось создать мини-окно' };
+    if (popupWin) {
+      const newTabs = await chrome.tabs.query({ windowId: popupWin.id }).catch(() => []);
+      if (newTabs && newTabs[0] && newTabs[0].id) {
+        actualTabId = newTabs[0].id;
+      }
+    }
+  }
+
+  if (!popupWin || typeof popupWin.id !== 'number') {
+    return { ok: false, message: lastErr || 'Не удалось создать мини-окно' };
   }
 
   const entry = {
-    tabId,
+    tabId: actualTabId,
     windowId: popupWin.id,
     originWindowId,
     frameId: typeof frameId === 'number' ? frameId : 0,
     openedAt: Date.now(),
   };
-  miniWindows.set(tabId, entry);
+  miniWindows.set(actualTabId, entry);
   updateBadge();
   persistSessionState();
 
   // Enable edge-to-edge Cinema Fill mode on the tab's top frame
-  await sendCinemaMode(tabId, true, entry.frameId);
+  await sendCinemaMode(actualTabId, true, entry.frameId);
 
-  // Notify Windows helper to pin ALL open [MiniScreen] windows topmost
-  setTimeout(() => notifyHelperState({ active: true }), 120);
+  // Notify Windows helper twice so newly opened unfocused windows immediately lift above Chrome
+  setTimeout(() => notifyHelperState({ active: true }), 100);
+  setTimeout(() => notifyHelperState({ active: true }), 380);
 
-  return { ok: true, action: 'opened', windowId: popupWin.id };
+  return { ok: true, action: 'opened', windowId: popupWin.id, tabId: actualTabId };
 }
 
 // Dock a mini-window tab cleanly back into the main Chrome browser window (zero reload!)
@@ -372,12 +449,12 @@ async function returnAllMiniWindows() {
   return { ok: true, count: ids.length };
 }
 
-async function toggleMiniWindowForTab(tabId, frameId = 0, screenHint = null) {
+async function toggleMiniWindowForTab(tabId, frameId = 0, screenHint = null, focusNewWindow = true) {
   await hydrateSessionState();
   if (miniWindows.has(tabId)) {
     return returnMiniWindowToTab(tabId, true);
   }
-  return openMiniWindowForTab(tabId, frameId, screenHint);
+  return openMiniWindowForTab(tabId, frameId, screenHint, focusNewWindow);
 }
 
 async function sendCinemaMode(tabId, enabled, videoFrameId = 0) {
@@ -722,21 +799,27 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         : typeof sender.frameId === 'number'
         ? sender.frameId
         : 0;
-    toggleMiniWindowForTab(tabId, frameId, message.screenHint || null).then((res) =>
-      sendResponse(res)
-    );
+    const focusNewWindow =
+      typeof message.focusNewWindow === 'boolean' ? message.focusNewWindow : true;
+    toggleMiniWindowForTab(tabId, frameId, message.screenHint || null, focusNewWindow)
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, message: (err && err.message) || String(err) }));
     return true;
   }
 
   if (message.type === 'RETURN_MINI_WINDOW') {
     const tabId = message.tabId || (sender.tab && sender.tab.id);
     const focusReturned = typeof message.focusReturned === 'boolean' ? message.focusReturned : true;
-    returnMiniWindowToTab(tabId, focusReturned).then((res) => sendResponse(res));
+    returnMiniWindowToTab(tabId, focusReturned)
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, message: (err && err.message) || String(err) }));
     return true;
   }
 
   if (message.type === 'RETURN_ALL_MINI_WINDOWS') {
-    returnAllMiniWindows().then((res) => sendResponse(res));
+    returnAllMiniWindows()
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, message: (err && err.message) || String(err) }));
     return true;
   }
 
@@ -797,6 +880,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       } catch (_) {}
 
       sendResponse({
+        workerVersion: WORKER_VERSION,
         activeTab: activeTab
           ? {
               tabId: activeTab.id,
