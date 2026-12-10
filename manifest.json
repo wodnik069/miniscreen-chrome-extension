@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "MiniScreen — Картинка в картинке",
   "short_name": "MiniScreen",
-  "version": "3.1.0",
+  "version": "3.2.0",
   "description": "Плавающее мини-окно поверх вкладок, приложений и игр для Twitch, Kick, YouTube и любых видео.",
   "minimum_chrome_version": "111.0",
   "icons": {
@@ -42,7 +42,7 @@
         "content/autopip-main.js"
       ],
       "run_at": "document_start",
-      "all_frames": false,
+      "all_frames": true,
       "world": "MAIN"
     },
     {

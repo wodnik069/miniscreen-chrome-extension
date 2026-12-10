@@ -1,6 +1,6 @@
 'use strict';
 
-const WORKER_VERSION = '3.1.0';
+const WORKER_VERSION = '3.2.0';
 const DEFAULT_SETTINGS = {
   windowMode: 'multi', // 'multi' (несколько безрамочных мини-окон) | 'pip' (1 окно Chrome PiP)
   showHoverButton: true,
@@ -1076,6 +1076,43 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     const entry = tabId ? miniWindows.get(tabId) : null;
     const tag = message.tag || (entry && entry.miniTag) || '[MiniScreen]';
     helperRequest('/resize-start', 'POST', { tag }).then((res) => sendResponse(res));
+    return true;
+  }
+
+  if (message.type === 'RESIZE_MINI_PRESET') {
+    const tabId = sender.tab && sender.tab.id;
+    const entry = tabId ? miniWindows.get(tabId) : null;
+    const tag = message.tag || (entry && entry.miniTag) || '[MiniScreen]';
+    helperRequest('/resize-preset', 'POST', {
+      tag,
+      width: Math.round(Number(message.width) || 480),
+      height: Math.round(Number(message.height) || 270),
+    }).then((res) => sendResponse(res));
+    return true;
+  }
+
+  if (message.type === 'SET_MINI_OPACITY') {
+    const tabId = sender.tab && sender.tab.id;
+    const entry = tabId ? miniWindows.get(tabId) : null;
+    const tag = message.tag || (entry && entry.miniTag) || '[MiniScreen]';
+    helperRequest('/window-opacity', 'POST', {
+      tag,
+      opacityPercent: Math.round(Number(message.opacityPercent) || 100),
+    }).then((res) => sendResponse(res));
+    return true;
+  }
+
+  if (message.type === 'MINI_GEAR_RELAY') {
+    const tabId = sender.tab && sender.tab.id;
+    const targetFrameId = typeof message.frameId === 'number' ? message.frameId : 0;
+    if (!tabId) {
+      sendResponse({ ok: false });
+      return;
+    }
+    chrome.tabs
+      .sendMessage(tabId, message.payload, { frameId: targetFrameId })
+      .then((res) => sendResponse(res || { ok: true }))
+      .catch(() => sendResponse({ ok: false }));
     return true;
   }
 

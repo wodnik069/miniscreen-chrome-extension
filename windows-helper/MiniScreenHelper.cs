@@ -281,6 +281,7 @@ namespace MiniScreenHelper
         public int CropT { get; private set; }
         public int CropR { get; private set; }
         public int CropB { get; private set; }
+        public int? CustomOpacityPercent { get; set; }
 
         private bool _attached = false;
         private bool _detached = false;
@@ -356,6 +357,37 @@ namespace MiniScreenHelper
             int childW = Math.Max(160, Width + CropL + CropR);
             int childH = Math.Max(120, Height + CropT + CropB);
             Native.MoveWindow(ChromeHwnd, -CropL, -CropT, childW, childH, true);
+        }
+
+        /// <summary>
+        /// Snaps this mini-window cleanly to a preset size (S / M / L) while keeping it
+        /// anchored inside the current monitor's working area (expands inward from edges).
+        /// </summary>
+        public void ResizeTo(int targetW, int targetH, bool topmost)
+        {
+            if (_detached || IsDisposed || !IsHandleCreated) return;
+            int w = Math.Max(240, Math.Min(1280, targetW));
+            int h = Math.Max(135, Math.Min(720, targetH));
+
+            Rectangle wa = Screen.FromControl(this).WorkingArea;
+            int newX = Left;
+            int newY = Top;
+
+            // Keep anchored near right/bottom edges if already positioned there
+            if (newX + w > wa.Right - 8) newX = Math.Max(wa.Left + 8, wa.Right - w - 12);
+            if (newY + h > wa.Bottom - 8) newY = Math.Max(wa.Top + 8, wa.Bottom - h - 12);
+            if (newX < wa.Left) newX = wa.Left + 8;
+            if (newY < wa.Top) newY = wa.Top + 8;
+
+            Native.SetWindowPos(
+                Handle,
+                topmost ? Native.HWND_TOPMOST : Native.HWND_NOTOPMOST,
+                newX,
+                newY,
+                w,
+                h,
+                Native.SWP_NOACTIVATE);
+            SyncChildLayout();
         }
 
         /// <summary>
@@ -1558,7 +1590,8 @@ namespace MiniScreenHelper
             foreach (var host in _hosts.Values)
             {
                 if (host.IsDisposed || !host.IsHandleCreated) continue;
-                host.ConfigureAppearance(_forceDwmLayer, _clickThrough, _opacityPercent, _dwmOverlayMode);
+                int effectiveOpacity = host.CustomOpacityPercent.HasValue ? host.CustomOpacityPercent.Value : _opacityPercent;
+                host.ConfigureAppearance(_forceDwmLayer, _clickThrough, effectiveOpacity, _dwmOverlayMode);
 
                 if (!_topmostLock)
                 {
@@ -1587,7 +1620,7 @@ namespace MiniScreenHelper
                         ov = new DwmMirrorOverlay();
                         _dwmOverlays[host.Handle] = ov;
                     }
-                    ov.Configure(_clickThrough, _opacityPercent);
+                    ov.Configure(_clickThrough, effectiveOpacity);
                     ov.AttachTo(host.Handle);
                     if (ov.IsHandleCreated)
                     {
@@ -1681,7 +1714,11 @@ namespace MiniScreenHelper
             if (dwmOverlayMode.HasValue) _dwmOverlayMode = dwmOverlayMode.Value;
             if (forceDwmLayer.HasValue) _forceDwmLayer = forceDwmLayer.Value;
             if (clickThrough.HasValue) _clickThrough = clickThrough.Value;
-            if (opacityPercent.HasValue) _opacityPercent = Math.Max(30, Math.Min(100, opacityPercent.Value));
+            if (opacityPercent.HasValue)
+            {
+                _opacityPercent = Math.Max(30, Math.Min(100, opacityPercent.Value));
+                foreach (var host in _hosts.Values) host.CustomOpacityPercent = null;
+            }
 
             SavePersistedConfig();
             SyncMenuChecks();
@@ -1847,6 +1884,34 @@ namespace MiniScreenHelper
                         string tag = ParseStringField(body, "tag");
                         StartInteract(tag, "resize");
                     }
+                    else if (path == "/resize-preset" && req.HttpMethod == "POST")
+                    {
+                        string tag = ParseStringField(body, "tag");
+                        int? rw = ParseIntField(body, "width");
+                        int? rh = ParseIntField(body, "height");
+                        MiniWindowHost host = FindHostByTagOrCursor(tag);
+                        if (host != null && rw.HasValue && rh.HasValue)
+                        {
+                            host.ResizeTo(rw.Value, rh.Value, _topmostLock);
+                        }
+                    }
+                    else if (path == "/window-opacity" && req.HttpMethod == "POST")
+                    {
+                        string tag = ParseStringField(body, "tag");
+                        int? op = ParseIntField(body, "opacityPercent");
+                        MiniWindowHost host = FindHostByTagOrCursor(tag);
+                        if (host != null && op.HasValue)
+                        {
+                            int clamped = Math.Max(30, Math.Min(100, op.Value));
+                            host.CustomOpacityPercent = clamped;
+                            host.ConfigureAppearance(_forceDwmLayer, _clickThrough, clamped, _dwmOverlayMode);
+                            DwmMirrorOverlay ov;
+                            if (host.IsHandleCreated && _dwmOverlays.TryGetValue(host.Handle, out ov))
+                            {
+                                ov.Configure(_clickThrough, clamped);
+                            }
+                        }
+                    }
                     else if (path == "/unclip" && req.HttpMethod == "POST")
                     {
                         string tag = ParseStringField(body, "tag");
@@ -1909,7 +1974,7 @@ namespace MiniScreenHelper
 
                     int count = TotalActiveCount;
                     json = string.Format(
-                        "{{\"ok\":true,\"version\":\"3.1.0\",\"windowCount\":{0},\"hostedCount\":{1},\"pipDetected\":{2},\"topmostLock\":{3},\"dwmOverlayMode\":{4},\"forceDwmLayer\":{5},\"clickThrough\":{6},\"opacityPercent\":{7},\"autostart\":{8},\"raiseCount\":{9}}}",
+                        "{{\"ok\":true,\"version\":\"3.2.0\",\"windowCount\":{0},\"hostedCount\":{1},\"pipDetected\":{2},\"topmostLock\":{3},\"dwmOverlayMode\":{4},\"forceDwmLayer\":{5},\"clickThrough\":{6},\"opacityPercent\":{7},\"autostart\":{8},\"raiseCount\":{9}}}",
                         count,
                         _hosts.Count,
                         count > 0 ? "true" : "false",

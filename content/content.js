@@ -34,7 +34,7 @@
   let activePipVideo = null;
   let lastManualPipRequestAt = 0;
 
-  // Floating hover button, mini-window HUD & gesture prompt state
+  // Floating hover button, mini-window HUD, Mini Gear popover & gesture prompt state
   let overlayHost = null;
   let overlayShadow = null;
   let hoverPill = null;
@@ -43,17 +43,24 @@
   let hoverIconExit = null;
   let miniTopZone = null;
   let miniBar = null;
+  let gearBtn = null;
+  let gearPop = null;
   let resizeGrip = null;
   let gestureOverlay = null;
   let hoveredVideo = null;
   let isPointerOverPill = false;
   let isPointerOverHud = false;
+  let isGearOpen = false;
+  let miniFitMode = 'contain'; // 'contain' | 'cover'
+  let miniBrightness = 100; // 100 | 80 | 60
+  let miniOpacity = 100; // 100 | 85 | 70 | 50
   let hidePillTimer = null;
   let hideHudTimer = null;
   let gestureDismissTimer = null;
   let lastPointerMoveAt = 0;
   let lastPointer = { x: -1, y: -1 };
   let lastReportedSignature = '';
+  let mainReqSeq = 0;
 
   const hostname = (() => {
     try {
@@ -496,9 +503,15 @@
         width: 100vw !important;
         height: 100vh !important;
       }
-      html.miniscreen-mini body *:not([data-miniscreen-ancestor]):not([data-miniscreen-player]):not([data-miniscreen-player] *):not(#miniscreen-pip-host) {
+      html.miniscreen-mini body *:not([data-miniscreen-ancestor]):not([data-miniscreen-player]):not([data-miniscreen-player] *):not(#miniscreen-pip-host):not([data-radix-popper-content-wrapper]):not([data-radix-popper-content-wrapper] *):not([data-floating-ui-portal]):not([data-floating-ui-portal] *):not([role="menu"]):not([role="menu"] *):not([role="listbox"]):not([role="listbox"] *) {
         visibility: hidden !important;
         pointer-events: none !important;
+      }
+      html.miniscreen-mini [data-radix-popper-content-wrapper],
+      html.miniscreen-mini [data-floating-ui-portal] {
+        z-index: 2147483644 !important;
+        visibility: visible !important;
+        pointer-events: auto !important;
       }
       html.miniscreen-mini [data-miniscreen-ancestor] {
         position: static !important;
@@ -528,13 +541,14 @@
         background: #000 !important;
         visibility: visible !important;
         pointer-events: auto !important;
+        filter: brightness(var(--ms-bright, 1)) !important;
       }
       html.miniscreen-mini [data-miniscreen-player] video {
         width: 100% !important;
         height: 100% !important;
         max-width: 100% !important;
         max-height: 100% !important;
-        object-fit: contain !important;
+        object-fit: var(--ms-fit, contain) !important;
       }
     `;
     (document.head || document.documentElement).appendChild(style);
@@ -658,6 +672,12 @@
     if (window !== window.top) return;
     inMiniWindow = false;
     clearTimeout(metricsDebounceTimer);
+    closeMiniGear();
+    miniFitMode = 'contain';
+    miniBrightness = 100;
+    miniOpacity = 100;
+    document.documentElement.style.removeProperty('--ms-fit');
+    document.documentElement.style.removeProperty('--ms-bright');
     document.documentElement.classList.remove('miniscreen-mini');
     clearCinemaTags();
     const style = document.getElementById(CINEMA_STYLE_ID);
@@ -674,6 +694,47 @@
     };
     triggerResize();
     setTimeout(triggerResize, 120);
+  }
+
+  // Bridge to MAIN world (autopip-main.js) for YouTube / Twitch / Kick / IVS / HLS quality APIs
+  function requestMainWorld(action, payload = {}) {
+    return new Promise((resolve) => {
+      const reqId = `ms_${Date.now()}_${++mainReqSeq}`;
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          window.removeEventListener('__MS_MAIN_RES__', onRes);
+          resolve(null);
+        }
+      }, 280);
+
+      function onRes(ev) {
+        const d = ev && ev.detail;
+        if (!d || d.reqId !== reqId) return;
+        settled = true;
+        clearTimeout(timer);
+        window.removeEventListener('__MS_MAIN_RES__', onRes);
+        resolve(d.result);
+      }
+
+      window.addEventListener('__MS_MAIN_RES__', onRes);
+      window.dispatchEvent(
+        new CustomEvent('__MS_MAIN_REQ__', {
+          detail: { reqId, action, ...payload },
+        })
+      );
+    });
+  }
+
+  function applyLocalVideoVisuals(fit, brightness) {
+    document.documentElement.style.setProperty('--ms-fit', fit === 'cover' ? 'cover' : 'contain');
+    const bVal = Math.max(40, Math.min(100, Number(brightness) || 100)) / 100;
+    document.documentElement.style.setProperty('--ms-bright', String(bVal));
+    if (window !== window.top) {
+      const v = findBestVideo();
+      if (v) v.style.objectFit = fit === 'cover' ? 'cover' : 'contain';
+    }
   }
 
   function requestToggleMultiWindow() {
@@ -874,6 +935,151 @@
         background: rgba(244, 63, 94, 0.72);
         color: #ffffff;
       }
+      .ms-bar-btn.ms-gear-btn.open {
+        background: rgba(139, 92, 246, 0.55);
+        color: #ffffff;
+      }
+
+      /* Mini Gear Quick-Settings Popover */
+      .ms-gear-pop {
+        position: fixed;
+        top: 32px;
+        left: 50%;
+        width: 292px;
+        max-width: calc(100vw - 14px);
+        max-height: calc(100vh - 38px);
+        overflow-y: auto;
+        display: none;
+        flex-direction: column;
+        gap: 5px;
+        padding: 7px 9px;
+        border-radius: 11px;
+        border: 1px solid rgba(167, 139, 250, 0.36);
+        background: rgba(13, 16, 28, 0.94);
+        backdrop-filter: blur(18px);
+        -webkit-backdrop-filter: blur(18px);
+        color: #f8fafc;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        font-size: 10.5px;
+        box-shadow: 0 14px 36px rgba(0, 0, 0, 0.68), 0 0 0 1px rgba(255, 255, 255, 0.06);
+        pointer-events: auto;
+        user-select: none;
+        transform: translateX(-50%);
+        box-sizing: border-box;
+      }
+      .ms-gear-pop.open { display: flex; }
+      .ms-gear-pop::-webkit-scrollbar { width: 4px; }
+      .ms-gear-pop::-webkit-scrollbar-thumb {
+        background: rgba(148, 163, 184, 0.35);
+        border-radius: 99px;
+      }
+      .ms-gp-row {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+      }
+      .ms-gp-sec {
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+        padding-top: 5px;
+        border-top: 1px solid rgba(255, 255, 255, 0.08);
+      }
+      .ms-gp-sec.first { padding-top: 0; border-top: none; }
+      .ms-gp-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: 9px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        color: #94a3b8;
+      }
+      .ms-gp-badge {
+        font-size: 9px;
+        font-weight: 700;
+        color: #a5f3fc;
+        text-transform: none;
+        letter-spacing: 0;
+      }
+      .ms-gp-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 3px;
+        height: 21px;
+        min-width: 22px;
+        padding: 0 6px;
+        border-radius: 6px;
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        background: rgba(30, 36, 58, 0.85);
+        color: #e2e8f0;
+        font-family: inherit;
+        font-size: 10px;
+        font-weight: 600;
+        cursor: pointer;
+        transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+      }
+      .ms-gp-btn:hover {
+        background: rgba(139, 92, 246, 0.28);
+        border-color: rgba(167, 139, 250, 0.55);
+        color: #ffffff;
+      }
+      .ms-gp-btn.active {
+        background: linear-gradient(135deg, rgba(124, 58, 237, 0.88), rgba(14, 165, 233, 0.78));
+        border-color: rgba(255, 255, 255, 0.3);
+        color: #ffffff;
+      }
+      .ms-gp-btn.icon-only { width: 24px; padding: 0; flex-shrink: 0; }
+      .ms-gp-btn.flex1 { flex: 1; }
+      .ms-gp-btn.live-btn {
+        background: rgba(244, 63, 94, 0.18);
+        border-color: rgba(244, 63, 94, 0.42);
+        color: #fda4af;
+      }
+      .ms-gp-btn.live-btn:hover {
+        background: rgba(244, 63, 94, 0.34);
+        color: #ffffff;
+      }
+      .ms-gp-chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+      }
+      .ms-gp-vol {
+        flex: 1;
+        min-width: 60px;
+        appearance: none;
+        height: 4px;
+        border-radius: 99px;
+        background: rgba(255, 255, 255, 0.18);
+        outline: none;
+        cursor: pointer;
+      }
+      .ms-gp-vol::-webkit-slider-thumb {
+        appearance: none;
+        width: 12px;
+        height: 12px;
+        border-radius: 50%;
+        background: #c4b5fd;
+        border: 2px solid #7c3aed;
+        box-shadow: 0 0 6px rgba(139, 92, 246, 0.65);
+        cursor: pointer;
+      }
+      .ms-gp-vol-val {
+        min-width: 28px;
+        text-align: right;
+        font-size: 10.5px;
+        font-weight: 600;
+        color: #cbd5e1;
+        font-variant-numeric: tabular-nums;
+      }
+      .ms-gp-note {
+        font-size: 10px;
+        color: #94a3b8;
+      }
+      .ms-gp-hidden { display: none !important; }
 
       .ms-resize-grip {
         position: fixed;
@@ -969,6 +1175,17 @@
     const sep = document.createElement('span');
     sep.className = 'ms-bar-sep';
 
+    gearBtn = document.createElement('button');
+    gearBtn.type = 'button';
+    gearBtn.className = 'ms-bar-btn ms-gear-btn';
+    gearBtn.setAttribute('title', 'Настройки мини-окна: звук, качество, размер, яркость');
+    gearBtn.innerHTML = `
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="3"></circle>
+        <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+      </svg>
+    `;
+
     const returnBtn = document.createElement('button');
     returnBtn.type = 'button';
     returnBtn.className = 'ms-bar-btn ms-return-btn';
@@ -993,8 +1210,78 @@
 
     miniBar.appendChild(dragHandle);
     miniBar.appendChild(sep);
+    miniBar.appendChild(gearBtn);
     miniBar.appendChild(returnBtn);
     miniBar.appendChild(closeBtn);
+
+    // Compact Mini Gear Quick-Settings Popover
+    gearPop = document.createElement('div');
+    gearPop.className = 'ms-gear-pop';
+    gearPop.innerHTML = `
+      <div class="ms-gp-sec first">
+        <div class="ms-gp-head">
+          <span>Звук и плеер</span>
+          <span class="ms-gp-badge" data-gp="res"></span>
+        </div>
+        <div class="ms-gp-row">
+          <button type="button" class="ms-gp-btn icon-only" data-gp="play" title="Пауза / Плей">⏸</button>
+          <button type="button" class="ms-gp-btn icon-only" data-gp="mute" title="Звук вкл / выкл">🔊</button>
+          <input type="range" class="ms-gp-vol" data-gp="vol" min="0" max="100" value="100" aria-label="Громкость" />
+          <span class="ms-gp-vol-val" data-gp="vol-val">100%</span>
+        </div>
+        <div class="ms-gp-row ms-gp-hidden" data-gp="live-row">
+          <button type="button" class="ms-gp-btn live-btn flex1" data-gp="seek-live">● Догнать эфир (LIVE)</button>
+        </div>
+        <div class="ms-gp-row ms-gp-hidden" data-gp="vod-row">
+          <button type="button" class="ms-gp-btn" data-gp="seek-back">-10с</button>
+          <button type="button" class="ms-gp-btn" data-gp="seek-fwd">+10с</button>
+          <button type="button" class="ms-gp-btn flex1" data-rate="1">1×</button>
+          <button type="button" class="ms-gp-btn flex1" data-rate="1.25">1.25×</button>
+          <button type="button" class="ms-gp-btn flex1" data-rate="1.5">1.5×</button>
+          <button type="button" class="ms-gp-btn flex1" data-rate="2">2×</button>
+        </div>
+      </div>
+
+      <div class="ms-gp-sec">
+        <div class="ms-gp-head">
+          <span>Качество видео</span>
+          <span class="ms-gp-badge" data-gp="q-active"></span>
+        </div>
+        <div class="ms-gp-chips" data-gp="q-list">
+          <span class="ms-gp-note">Загрузка...</span>
+        </div>
+      </div>
+
+      <div class="ms-gp-sec">
+        <div class="ms-gp-head"><span>Размер мини-окна</span></div>
+        <div class="ms-gp-row">
+          <button type="button" class="ms-gp-btn flex1" data-size="360x202">S (360)</button>
+          <button type="button" class="ms-gp-btn flex1" data-size="480x270">M (480)</button>
+          <button type="button" class="ms-gp-btn flex1" data-size="640x360">L (640)</button>
+        </div>
+      </div>
+
+      <div class="ms-gp-sec">
+        <div class="ms-gp-head"><span>Картинка и яркость</span></div>
+        <div class="ms-gp-row">
+          <button type="button" class="ms-gp-btn flex1 active" data-fit="contain" title="Показать целиком">Вписать</button>
+          <button type="button" class="ms-gp-btn flex1" data-fit="cover" title="Убрать чёрные полосы">Заполнить</button>
+          <button type="button" class="ms-gp-btn active" data-bright="100" title="Яркость 100%">☀100</button>
+          <button type="button" class="ms-gp-btn" data-bright="80" title="Приглушить яркость">80</button>
+          <button type="button" class="ms-gp-btn" data-bright="60" title="Ночной режим для игр">60</button>
+        </div>
+      </div>
+
+      <div class="ms-gp-sec">
+        <div class="ms-gp-head"><span>Прозрачность этого окна</span></div>
+        <div class="ms-gp-row">
+          <button type="button" class="ms-gp-btn flex1 active" data-op="100">100%</button>
+          <button type="button" class="ms-gp-btn flex1" data-op="85">85%</button>
+          <button type="button" class="ms-gp-btn flex1" data-op="70">70%</button>
+          <button type="button" class="ms-gp-btn flex1" data-op="50">50%</button>
+        </div>
+      </div>
+    `;
 
     resizeGrip = document.createElement('div');
     resizeGrip.className = 'ms-resize-grip';
@@ -1010,6 +1297,7 @@
     overlayShadow.appendChild(hoverPill);
     overlayShadow.appendChild(miniTopZone);
     overlayShadow.appendChild(miniBar);
+    overlayShadow.appendChild(gearPop);
     overlayShadow.appendChild(resizeGrip);
     (document.documentElement || document.body).appendChild(overlayHost);
 
@@ -1027,17 +1315,39 @@
       scheduleHideHud();
     });
 
+    gearPop.addEventListener('mouseenter', () => {
+      isPointerOverHud = true;
+      clearTimeout(hideHudTimer);
+    });
+    gearPop.addEventListener('mouseleave', () => {
+      isPointerOverHud = false;
+      scheduleHideHud();
+    });
+    gearPop.addEventListener('mousedown', (e) => e.stopPropagation());
+    gearPop.addEventListener('pointerdown', (e) => e.stopPropagation());
+    gearPop.addEventListener('click', (e) => e.stopPropagation());
+
     dragHandle.addEventListener('mousedown', (e) => {
       if (e.button !== 0) return;
       e.preventDefault();
       e.stopPropagation();
+      closeMiniGear();
       chrome.runtime.sendMessage({ type: 'DRAG_MINI_WINDOW', tag: currentMiniTag }).catch(() => {});
+    });
+
+    gearBtn.addEventListener('mousedown', (e) => e.stopPropagation());
+    gearBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (isGearOpen) closeMiniGear();
+      else openMiniGear();
     });
 
     returnBtn.addEventListener('mousedown', (e) => e.stopPropagation());
     returnBtn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
+      closeMiniGear();
       chrome.runtime.sendMessage({ type: 'RETURN_MINI_WINDOW' }).catch(() => {});
     });
 
@@ -1045,8 +1355,11 @@
     closeBtn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
+      closeMiniGear();
       chrome.runtime.sendMessage({ type: 'CLOSE_MINI_WINDOW' }).catch(() => {});
     });
+
+    wireMiniGearEvents();
 
     resizeGrip.addEventListener('mouseenter', () => {
       isPointerOverHud = true;
@@ -1116,6 +1429,7 @@
     miniBar.classList.toggle('enabled', enabled);
     resizeGrip.classList.toggle('enabled', enabled);
     if (!enabled) {
+      closeMiniGear();
       clearTimeout(hideHudTimer);
       isPointerOverHud = false;
       miniBar.classList.remove('visible');
@@ -1132,6 +1446,7 @@
   }
 
   function hideMiniHud() {
+    if (isGearOpen) return;
     clearTimeout(hideHudTimer);
     if (miniBar) miniBar.classList.remove('visible');
     if (resizeGrip) resizeGrip.classList.remove('visible');
@@ -1140,8 +1455,295 @@
   function scheduleHideHud() {
     clearTimeout(hideHudTimer);
     hideHudTimer = setTimeout(() => {
-      if (!isPointerOverHud) hideMiniHud();
+      if (!isPointerOverHud && !isGearOpen) hideMiniHud();
     }, 1800);
+  }
+
+  // =========================================================================
+  // Mini Gear Popover Logic (Sound, Quality, Size Presets, Fit, Brightness, Opacity)
+  // =========================================================================
+
+  function relayToVideoFrame(payload) {
+    return new Promise((resolve) => {
+      try {
+        chrome.runtime.sendMessage(
+          { type: 'MINI_GEAR_RELAY', frameId: miniVideoFrameId, payload },
+          (res) => {
+            if (chrome.runtime.lastError) resolve(null);
+            else resolve(res || null);
+          }
+        );
+      } catch (_) {
+        resolve(null);
+      }
+    });
+  }
+
+  async function runGearMediaAction(action, value) {
+    const localVid = miniVideoFrameId === 0 ? findBestVideo() : null;
+    if (localVid) {
+      applyMediaControlToVideo(localVid, action, value);
+      renderGearMediaUI(getBestVideoSummary());
+      return;
+    }
+    const res = await relayToVideoFrame({ type: 'MEDIA_CONTROL', action, value });
+    if (res && res.media) renderGearMediaUI(res.media);
+  }
+
+  async function queryGearState() {
+    const localVid = miniVideoFrameId === 0 ? findBestVideo() : null;
+    if (localVid || miniVideoFrameId === 0) {
+      const media = getBestVideoSummary();
+      const quality = (await requestMainWorld('GET_QUALITY')) || {
+        supported: false,
+        levels: [],
+        current: 'auto',
+        actualLabel: localVid && localVid.videoHeight ? `${localVid.videoHeight}p` : '',
+        hasNativeMenu: false,
+      };
+      return { media, quality };
+    }
+    const remote = await relayToVideoFrame({ type: 'GET_GEAR_STATE' });
+    return (
+      remote || {
+        media: { hasVideo: false },
+        quality: { supported: false, levels: [], current: 'auto', actualLabel: '', hasNativeMenu: false },
+      }
+    );
+  }
+
+  async function applyGearQuality(qualityId) {
+    if (miniVideoFrameId === 0) {
+      const res = await requestMainWorld('SET_QUALITY', { qualityId });
+      if (res && res.state) renderGearQualityUI(res.state);
+      else refreshMiniGear();
+    } else {
+      const res = await relayToVideoFrame({ type: 'SET_FRAME_QUALITY', qualityId });
+      if (res && res.state) renderGearQualityUI(res.state);
+      else refreshMiniGear();
+    }
+  }
+
+  async function openNativeSiteMenu() {
+    closeMiniGear();
+    if (miniVideoFrameId === 0) {
+      await requestMainWorld('OPEN_NATIVE_MENU');
+    } else {
+      await relayToVideoFrame({ type: 'OPEN_NATIVE_MENU' });
+    }
+  }
+
+  function renderGearMediaUI(media) {
+    if (!gearPop || !media) return;
+    const playBtn = gearPop.querySelector('[data-gp="play"]');
+    const muteBtn = gearPop.querySelector('[data-gp="mute"]');
+    const volSlider = gearPop.querySelector('[data-gp="vol"]');
+    const volVal = gearPop.querySelector('[data-gp="vol-val"]');
+    const liveRow = gearPop.querySelector('[data-gp="live-row"]');
+    const vodRow = gearPop.querySelector('[data-gp="vod-row"]');
+
+    if (playBtn) playBtn.textContent = media.playing ? '⏸' : '▶';
+    if (muteBtn) muteBtn.textContent = media.muted ? '🔇' : '🔊';
+    const v = media.muted ? 0 : typeof media.volume === 'number' ? media.volume : 100;
+    if (volSlider) volSlider.value = String(v);
+    if (volVal) volVal.textContent = `${v}%`;
+
+    if (liveRow) liveRow.classList.toggle('ms-gp-hidden', !media.isLive);
+    if (vodRow) vodRow.classList.toggle('ms-gp-hidden', Boolean(media.isLive));
+
+    const curRate = Number(media.playbackRate || 1);
+    for (const btn of gearPop.querySelectorAll('[data-rate]')) {
+      btn.classList.toggle('active', Math.abs(Number(btn.dataset.rate) - curRate) < 0.05);
+    }
+  }
+
+  function renderGearQualityUI(quality) {
+    if (!gearPop) return;
+    const list = gearPop.querySelector('[data-gp="q-list"]');
+    const qActive = gearPop.querySelector('[data-gp="q-active"]');
+    const resBadge = gearPop.querySelector('[data-gp="res"]');
+    if (!list) return;
+
+    const actual = (quality && quality.actualLabel) || '';
+    if (resBadge) resBadge.textContent = actual;
+    if (qActive) qActive.textContent = actual ? `сейчас ${actual}` : '';
+
+    list.innerHTML = '';
+    if (quality && quality.supported && Array.isArray(quality.levels) && quality.levels.length > 0) {
+      for (const lvl of quality.levels) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'ms-gp-btn' + (quality.current === lvl.id ? ' active' : '');
+        btn.textContent = lvl.label;
+        btn.dataset.quality = lvl.id;
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          applyGearQuality(lvl.id);
+        });
+        list.appendChild(btn);
+      }
+      return;
+    }
+
+    if (quality && quality.hasNativeMenu) {
+      const openBtn = document.createElement('button');
+      openBtn.type = 'button';
+      openBtn.className = 'ms-gp-btn flex1';
+      openBtn.textContent = 'Открыть меню качества плеера ↗';
+      openBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openNativeSiteMenu();
+      });
+      list.appendChild(openBtn);
+    } else {
+      const note = document.createElement('span');
+      note.className = 'ms-gp-note';
+      note.textContent = actual
+        ? `Поток ${actual} — качество задаётся плеером`
+        : 'Качество управляется плеером сайта';
+      list.appendChild(note);
+    }
+  }
+
+  function renderGearVisualPills() {
+    if (!gearPop) return;
+    for (const btn of gearPop.querySelectorAll('[data-fit]')) {
+      btn.classList.toggle('active', btn.dataset.fit === miniFitMode);
+    }
+    for (const btn of gearPop.querySelectorAll('[data-bright]')) {
+      btn.classList.toggle('active', Number(btn.dataset.bright) === miniBrightness);
+    }
+    for (const btn of gearPop.querySelectorAll('[data-op]')) {
+      btn.classList.toggle('active', Number(btn.dataset.op) === miniOpacity);
+    }
+    const w = window.innerWidth;
+    for (const btn of gearPop.querySelectorAll('[data-size]')) {
+      const [tw] = btn.dataset.size.split('x').map(Number);
+      btn.classList.toggle('active', Math.abs(w - tw) <= 24);
+    }
+  }
+
+  async function refreshMiniGear() {
+    if (!gearPop) return;
+    renderGearVisualPills();
+    const { media, quality } = await queryGearState();
+    renderGearMediaUI(media);
+    renderGearQualityUI(quality);
+  }
+
+  function openMiniGear() {
+    if (!inMiniWindow || !gearPop || !gearBtn) return;
+    isGearOpen = true;
+    clearTimeout(hideHudTimer);
+    gearBtn.classList.add('open');
+    gearPop.classList.add('open');
+    if (miniBar) miniBar.classList.add('visible');
+    refreshMiniGear();
+  }
+
+  function closeMiniGear() {
+    if (!isGearOpen) return;
+    isGearOpen = false;
+    if (gearBtn) gearBtn.classList.remove('open');
+    if (gearPop) gearPop.classList.remove('open');
+    scheduleHideHud();
+  }
+
+  function wireMiniGearEvents() {
+    if (!gearPop) return;
+
+    const playBtn = gearPop.querySelector('[data-gp="play"]');
+    const muteBtn = gearPop.querySelector('[data-gp="mute"]');
+    const volSlider = gearPop.querySelector('[data-gp="vol"]');
+    const volVal = gearPop.querySelector('[data-gp="vol-val"]');
+    const seekLive = gearPop.querySelector('[data-gp="seek-live"]');
+    const seekBack = gearPop.querySelector('[data-gp="seek-back"]');
+    const seekFwd = gearPop.querySelector('[data-gp="seek-fwd"]');
+
+    playBtn.addEventListener('click', () => runGearMediaAction('playPause'));
+    muteBtn.addEventListener('click', () => runGearMediaAction('muteToggle'));
+    volSlider.addEventListener('input', () => {
+      const val = Number(volSlider.value);
+      volVal.textContent = `${val}%`;
+      runGearMediaAction('setVolume', val);
+    });
+    seekLive.addEventListener('click', () => runGearMediaAction('seekLive'));
+    seekBack.addEventListener('click', () => runGearMediaAction('seekBy', -10));
+    seekFwd.addEventListener('click', () => runGearMediaAction('seekBy', 10));
+
+    for (const btn of gearPop.querySelectorAll('[data-rate]')) {
+      btn.addEventListener('click', () => {
+        runGearMediaAction('setRate', Number(btn.dataset.rate));
+      });
+    }
+
+    for (const btn of gearPop.querySelectorAll('[data-size]')) {
+      btn.addEventListener('click', () => {
+        const [width, height] = btn.dataset.size.split('x').map(Number);
+        chrome.runtime
+          .sendMessage({ type: 'RESIZE_MINI_PRESET', tag: currentMiniTag, width, height })
+          .catch(() => {});
+        for (const b of gearPop.querySelectorAll('[data-size]')) {
+          b.classList.toggle('active', b === btn);
+        }
+      });
+    }
+
+    for (const btn of gearPop.querySelectorAll('[data-fit]')) {
+      btn.addEventListener('click', () => {
+        miniFitMode = btn.dataset.fit === 'cover' ? 'cover' : 'contain';
+        applyLocalVideoVisuals(miniFitMode, miniBrightness);
+        if (miniVideoFrameId !== 0) {
+          relayToVideoFrame({ type: 'SET_VIDEO_VISUAL', fit: miniFitMode, brightness: miniBrightness });
+        }
+        renderGearVisualPills();
+      });
+    }
+
+    for (const btn of gearPop.querySelectorAll('[data-bright]')) {
+      btn.addEventListener('click', () => {
+        miniBrightness = Number(btn.dataset.bright) || 100;
+        applyLocalVideoVisuals(miniFitMode, miniBrightness);
+        renderGearVisualPills();
+      });
+    }
+
+    for (const btn of gearPop.querySelectorAll('[data-op]')) {
+      btn.addEventListener('click', () => {
+        miniOpacity = Number(btn.dataset.op) || 100;
+        chrome.runtime
+          .sendMessage({
+            type: 'SET_MINI_OPACITY',
+            tag: currentMiniTag,
+            opacityPercent: miniOpacity,
+          })
+          .catch(() => {});
+        renderGearVisualPills();
+      });
+    }
+
+    // Close gear popover when clicking outside HUD or pressing Escape
+    document.addEventListener(
+      'mousedown',
+      (e) => {
+        if (!isGearOpen) return;
+        const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
+        if (path.includes(gearPop) || path.includes(gearBtn)) return;
+        closeMiniGear();
+      },
+      true
+    );
+
+    document.addEventListener(
+      'keydown',
+      (e) => {
+        if (isGearOpen && e.key === 'Escape') {
+          e.stopPropagation();
+          closeMiniGear();
+        }
+      },
+      true
+    );
   }
 
   function updateHoverButtonLabel() {
@@ -1438,6 +2040,39 @@
       return;
     }
 
+    if (message.type === 'GET_GEAR_STATE') {
+      (async () => {
+        const media = getBestVideoSummary();
+        const quality = (await requestMainWorld('GET_QUALITY')) || {
+          supported: false,
+          levels: [],
+          current: 'auto',
+          actualLabel: '',
+          hasNativeMenu: false,
+        };
+        sendResponse({ media, quality });
+      })();
+      return true;
+    }
+
+    if (message.type === 'SET_FRAME_QUALITY') {
+      requestMainWorld('SET_QUALITY', { qualityId: message.qualityId }).then((res) =>
+        sendResponse(res || { ok: false })
+      );
+      return true;
+    }
+
+    if (message.type === 'OPEN_NATIVE_MENU') {
+      requestMainWorld('OPEN_NATIVE_MENU').then((res) => sendResponse(res || { ok: false }));
+      return true;
+    }
+
+    if (message.type === 'SET_VIDEO_VISUAL') {
+      applyLocalVideoVisuals(message.fit || 'contain', message.brightness || 100);
+      sendResponse({ ok: true });
+      return;
+    }
+
     if (message.type === 'MEDIA_CONTROL') {
       const video = document.pictureInPictureElement || findBestVideo();
       const action = message.action;
@@ -1474,40 +2109,11 @@
       }
 
       try {
-        switch (action) {
-          case 'playPause':
-            if (video.paused || video.ended) video.play().catch(() => {});
-            else video.pause();
-            break;
-          case 'muteToggle':
-            video.muted = !video.muted;
-            if (!video.muted && video.volume === 0) video.volume = 0.5;
-            break;
-          case 'setVolume': {
-            const vol = Math.max(0, Math.min(1, Number(message.value) / 100));
-            video.volume = vol;
-            video.muted = vol === 0;
-            break;
-          }
-          case 'setRate': {
-            const rate = Math.max(0.25, Math.min(3, Number(message.value)));
-            if (Number.isFinite(rate)) video.playbackRate = rate;
-            break;
-          }
-          case 'seekBy': {
-            const delta = Number(message.value) || 0;
-            if (Number.isFinite(video.currentTime)) {
-              const maxT = Number.isFinite(video.duration) ? video.duration : Infinity;
-              video.currentTime = Math.max(0, Math.min(maxT, video.currentTime + delta));
-            }
-            break;
-          }
-          default:
-            sendResponse({ ok: false, reason: 'unknown-action' });
-            return;
+        const applied = applyMediaControlToVideo(video, action, message.value);
+        if (!applied) {
+          sendResponse({ ok: false, reason: 'unknown-action' });
+          return;
         }
-
-        reportStateToBackground(true);
         sendResponse({ ok: true, media: getBestVideoSummary() });
       } catch (err) {
         sendResponse({ ok: false, message: err.message });
@@ -1515,6 +2121,52 @@
       return;
     }
   });
+
+  function applyMediaControlToVideo(video, action, value) {
+    switch (action) {
+      case 'playPause':
+        if (video.paused || video.ended) video.play().catch(() => {});
+        else video.pause();
+        break;
+      case 'muteToggle':
+        video.muted = !video.muted;
+        if (!video.muted && video.volume === 0) video.volume = 0.5;
+        break;
+      case 'setVolume': {
+        const vol = Math.max(0, Math.min(1, Number(value) / 100));
+        video.volume = vol;
+        video.muted = vol === 0;
+        break;
+      }
+      case 'setRate': {
+        const rate = Math.max(0.25, Math.min(3, Number(value)));
+        if (Number.isFinite(rate)) video.playbackRate = rate;
+        break;
+      }
+      case 'seekBy': {
+        const delta = Number(value) || 0;
+        if (Number.isFinite(video.currentTime)) {
+          const maxT = Number.isFinite(video.duration) ? video.duration : Infinity;
+          video.currentTime = Math.max(0, Math.min(maxT, video.currentTime + delta));
+        }
+        break;
+      }
+      case 'seekLive': {
+        if (video.buffered && video.buffered.length > 0) {
+          const liveEdge = video.buffered.end(video.buffered.length - 1);
+          if (Number.isFinite(liveEdge) && liveEdge > 1) {
+            video.currentTime = Math.max(0, liveEdge - 0.35);
+          }
+        }
+        if (video.paused) video.play().catch(() => {});
+        break;
+      }
+      default:
+        return false;
+    }
+    reportStateToBackground(true);
+    return true;
+  }
 
   // Boot
   loadSettings();
