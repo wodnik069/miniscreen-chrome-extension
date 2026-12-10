@@ -8,6 +8,35 @@ const DEFAULT_SETTINGS = {
   disabledSites: [],
 };
 
+const HELPER_URL = 'http://127.0.0.1:47891';
+
+async function helperRequest(path, method = 'GET', bodyObj = null) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 700);
+  try {
+    const opts = {
+      method,
+      signal: controller.signal,
+    };
+    if (bodyObj !== null) {
+      opts.headers = { 'Content-Type': 'application/json' };
+      opts.body = JSON.stringify(bodyObj);
+    }
+    const resp = await fetch(`${HELPER_URL}${path}`, opts);
+    if (!resp.ok) return { online: false };
+    const data = await resp.json();
+    return { online: true, ...data };
+  } catch (_) {
+    return { online: false };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function notifyHelperPinNow() {
+  helperRequest('/pin-now', 'POST', {}).catch(() => {});
+}
+
 // In-memory cache synced with chrome.storage.session so synchronous handlers
 // (like chrome.commands & chrome.contextMenus) never await before executeScript.
 let activePipTarget = null; // { tabId, frameId } | null
@@ -494,6 +523,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
       if (payload.inPiP) {
         savePipTarget({ tabId, frameId });
+        notifyHelperPinNow();
       } else if (
         activePipTarget &&
         activePipTarget.tabId === tabId &&
@@ -588,6 +618,28 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           sendResponse({ ok: false, message: err.message });
         }
       });
+    return true;
+  }
+
+  if (message.type === 'HELPER_GET_STATUS') {
+    helperRequest('/status', 'GET').then((res) => sendResponse(res));
+    return true;
+  }
+
+  if (message.type === 'HELPER_SET_CONFIG') {
+    helperRequest('/config', 'POST', message.payload || {}).then((res) => sendResponse(res));
+    return true;
+  }
+
+  if (message.type === 'HELPER_PIN_NOW') {
+    helperRequest('/pin-now', 'POST', {}).then((res) => sendResponse(res));
+    return true;
+  }
+
+  if (message.type === 'HELPER_SET_AUTOSTART') {
+    helperRequest('/autostart', 'POST', { enabled: Boolean(message.enabled) }).then((res) =>
+      sendResponse(res)
+    );
     return true;
   }
 

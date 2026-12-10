@@ -113,6 +113,67 @@
       <div id="feedback-banner" class="feedback-banner hidden"></div>
     </section>
 
+    <!-- Windows Game Overlay Helper Card -->
+    <section id="helper-card" class="card helper-card">
+      <div class="section-header">
+        <span class="section-title">Поверх игр (Windows)</span>
+        <span id="helper-pill" class="helper-pill offline">Проверка...</span>
+      </div>
+
+      <div id="helper-offline" class="helper-offline hidden">
+        <p class="helper-note">
+          Запусти <code>windows-helper\Запустить_Поверх_Игр.bat</code>, чтобы мини-окно удерживалось поверх игр (Hunt: Showdown, CS2 и др.) и не пряталось за окном игры.
+        </p>
+        <button id="helper-retry-btn" class="mini-btn accent full-w" type="button">Проверить подключение</button>
+      </div>
+
+      <div id="helper-online" class="helper-online hidden">
+        <label class="toggle-row">
+          <div class="toggle-info">
+            <span class="toggle-title">Удерживать поверх игр</span>
+            <span class="toggle-sub">Авто-подъём окна при клике в игру</span>
+          </div>
+          <input id="hlp-topmost" class="switch" type="checkbox" checked />
+        </label>
+
+        <label class="toggle-row">
+          <div class="toggle-info">
+            <span class="toggle-title">Усиленный DWM-оверлей</span>
+            <span class="toggle-sub">Зеркало поверх Hunt / DX12 (Ctrl+Alt+O)</span>
+          </div>
+          <input id="hlp-dwm" class="switch" type="checkbox" />
+        </label>
+
+        <label class="toggle-row">
+          <div class="toggle-info">
+            <span class="toggle-title">Сквозной клик в играх</span>
+            <span class="toggle-sub">Клики проходят в игру (Ctrl+Alt+L)</span>
+          </div>
+          <input id="hlp-clickthrough" class="switch" type="checkbox" />
+        </label>
+
+        <div class="pos-row">
+          <span class="pos-label">Прозрачность</span>
+          <div class="seg-control">
+            <button class="seg-btn op-btn active" data-op="100" type="button">100%</button>
+            <button class="seg-btn op-btn" data-op="85" type="button">85%</button>
+            <button class="seg-btn op-btn" data-op="70" type="button">70%</button>
+            <button class="seg-btn op-btn" data-op="50" type="button">50%</button>
+          </div>
+        </div>
+
+        <label class="toggle-row">
+          <div class="toggle-info">
+            <span class="toggle-title">Автозапуск с Windows</span>
+            <span class="toggle-sub">Всегда готов в трее без ручного запуска</span>
+          </div>
+          <input id="hlp-autostart" class="switch" type="checkbox" />
+        </label>
+
+        <button id="hlp-pin-now" class="mini-btn accent full-w" type="button">Поднять поверх игры сейчас (Ctrl+Alt+T)</button>
+      </div>
+    </section>
+
     <!-- Other Open Media Tabs -->
     <section id="tabs-section" class="card tabs-section hidden">
       <div class="section-header">
@@ -179,9 +240,9 @@
         </svg>
       </summary>
       <ul class="tips-list">
-        <li><strong>Поверх игр:</strong> выбери в настройках игры режим <b>«Оконный без рамки» (Borderless Fullscreen)</b> — тогда мини-экран всегда останется поверх игры.</li>
-        <li><strong>Авто-переход:</strong> при первом переключении вкладки Chrome может спросить разрешение прямо в мини-окне — нажми <b>«Разрешить»</b>.</li>
-        <li><strong>Клавиши:</strong> <code>Alt+P</code> — мини-окно, <code>Alt+M</code> — звук видео.</li>
+        <li><strong>Поверх игр:</strong> запусти <code>MiniScreenHelper.exe</code> (и включи «Автозапуск с Windows»). В играх вроде Hunt: Showdown лучше ставить <b>«Оконный без рамки»</b>; если окно всё равно пропадает — включи <b>«Усиленный DWM-оверлей»</b> (<code>Ctrl+Alt+O</code>).</li>
+        <li><strong>В бою:</strong> нажми <code>Ctrl+Alt+L</code> — включится сквозной клик, мышь не будет цеплять плеер.</li>
+        <li><strong>Клавиши:</strong> <code>Alt+P</code> — мини-окно, <code>Alt+M</code> — звук, <code>Ctrl+Alt+T</code> — поднять поверх игры.</li>
       </ul>
     </details>
   </div>

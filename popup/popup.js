@@ -50,6 +50,16 @@ const els = {
   siteDisableRow: document.getElementById('site-disable-row'),
   siteDisableTitle: document.getElementById('site-disable-title'),
   optSiteDisabled: document.getElementById('opt-site-disabled'),
+  helperPill: document.getElementById('helper-pill'),
+  helperOffline: document.getElementById('helper-offline'),
+  helperOnline: document.getElementById('helper-online'),
+  helperRetryBtn: document.getElementById('helper-retry-btn'),
+  hlpTopmost: document.getElementById('hlp-topmost'),
+  hlpDwm: document.getElementById('hlp-dwm'),
+  hlpClickThrough: document.getElementById('hlp-clickthrough'),
+  hlpAutostart: document.getElementById('hlp-autostart'),
+  hlpPinNow: document.getElementById('hlp-pin-now'),
+  opBtns: Array.from(document.querySelectorAll('.op-btn')),
 };
 
 // Self-contained synchronous PiP toggle injected directly from popup button click
@@ -313,6 +323,9 @@ function triggerPiPOnTarget(entry) {
       const res = results && results.find((r) => r && r.result)?.result;
       if (res && res.ok) {
         showFeedback(res.action === 'exited' ? 'Мини-окно закрыто' : 'Мини-окно открыто поверх всех окон!');
+        if (res.action === 'entered') {
+          chrome.runtime.sendMessage({ type: 'HELPER_PIN_NOW' });
+        }
         refreshPopupState();
         return;
       }
@@ -472,9 +485,92 @@ els.shortcutsBtn.addEventListener('click', () => {
   chrome.tabs.create({ url: 'chrome://extensions/shortcuts' });
 });
 
+function renderHelperUI(status) {
+  if (!status || !status.online) {
+    els.helperPill.textContent = 'Не запущен';
+    els.helperPill.className = 'helper-pill offline';
+    els.helperOffline.classList.remove('hidden');
+    els.helperOnline.classList.add('hidden');
+    return;
+  }
+
+  els.helperPill.textContent = status.pipDetected ? 'Активен • PiP захвачен' : 'Активен';
+  els.helperPill.className = 'helper-pill online';
+  els.helperOffline.classList.add('hidden');
+  els.helperOnline.classList.remove('hidden');
+
+  els.hlpTopmost.checked = Boolean(status.topmostLock);
+  els.hlpDwm.checked = Boolean(status.dwmOverlayMode);
+  els.hlpClickThrough.checked = Boolean(status.clickThrough);
+  els.hlpAutostart.checked = Boolean(status.autostart);
+
+  const curOp = Number(status.opacityPercent || 100);
+  for (const btn of els.opBtns) {
+    btn.classList.toggle('active', Number(btn.dataset.op) === curOp);
+  }
+}
+
+function refreshHelperStatus() {
+  chrome.runtime.sendMessage({ type: 'HELPER_GET_STATUS' }, (res) => {
+    if (chrome.runtime.lastError) {
+      renderHelperUI({ online: false });
+      return;
+    }
+    renderHelperUI(res);
+  });
+}
+
+function updateHelperConfig(payload) {
+  chrome.runtime.sendMessage({ type: 'HELPER_SET_CONFIG', payload }, (res) => {
+    if (!chrome.runtime.lastError) renderHelperUI(res);
+  });
+}
+
+els.helperRetryBtn.addEventListener('click', () => {
+  els.helperPill.textContent = 'Проверка...';
+  refreshHelperStatus();
+});
+
+els.hlpTopmost.addEventListener('change', () => {
+  updateHelperConfig({ topmostLock: els.hlpTopmost.checked });
+});
+
+els.hlpDwm.addEventListener('change', () => {
+  updateHelperConfig({ dwmOverlayMode: els.hlpDwm.checked });
+});
+
+els.hlpClickThrough.addEventListener('change', () => {
+  updateHelperConfig({ clickThrough: els.hlpClickThrough.checked });
+});
+
+for (const btn of els.opBtns) {
+  btn.addEventListener('click', () => {
+    updateHelperConfig({ opacityPercent: Number(btn.dataset.op) });
+  });
+}
+
+els.hlpAutostart.addEventListener('change', () => {
+  chrome.runtime.sendMessage(
+    { type: 'HELPER_SET_AUTOSTART', enabled: els.hlpAutostart.checked },
+    (res) => {
+      if (!chrome.runtime.lastError) renderHelperUI(res);
+    }
+  );
+});
+
+els.hlpPinNow.addEventListener('click', () => {
+  chrome.runtime.sendMessage({ type: 'HELPER_PIN_NOW' }, (res) => {
+    if (!chrome.runtime.lastError) {
+      renderHelperUI(res);
+      showFeedback('Сигнал «Поднять поверх игры» отправлен!');
+    }
+  });
+});
+
 // Boot
 chrome.storage.local.get(DEFAULT_SETTINGS, (stored) => {
   settings = { ...DEFAULT_SETTINGS, ...(stored || {}) };
   renderSettingsUI();
   refreshPopupState();
+  refreshHelperStatus();
 });
