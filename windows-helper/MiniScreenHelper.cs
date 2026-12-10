@@ -705,14 +705,44 @@ namespace MiniScreenHelper
             return false;
         }
 
-        private static bool MatchesMiniTitle(string title)
+        private static bool IsMiniPopupTitle(string title)
+        {
+            if (string.IsNullOrEmpty(title)) return false;
+            return title.ToLowerInvariant().Contains("[miniscreen]");
+        }
+
+        private static bool IsNativePipTitle(string title)
         {
             if (string.IsNullOrEmpty(title)) return false;
             string t = title.ToLowerInvariant();
-            return t.Contains("[miniscreen]") ||
-                   t.Contains("картинка в картинке") ||
+            return t.Contains("картинка в картинке") ||
                    t.Contains("picture in picture") ||
                    t.Contains("picture-in-picture");
+        }
+
+        private static bool MatchesMiniTitle(string title)
+        {
+            return IsMiniPopupTitle(title) || IsNativePipTitle(title);
+        }
+
+        private bool IsBrowserWindow(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return false;
+            uint pid;
+            Native.GetWindowThreadProcessId(hwnd, out pid);
+            if (pid == 0) return false;
+            try
+            {
+                return BrowserProcs.Contains(Process.GetProcessById((int)pid).ProcessName);
+            }
+            catch { return false; }
+        }
+
+        private bool IsNativePipHwnd(IntPtr hwnd)
+        {
+            StringBuilder sb = new StringBuilder(256);
+            Native.GetWindowText(hwnd, sb, sb.Capacity);
+            return IsNativePipTitle(sb.ToString());
         }
 
         /// <summary>
@@ -967,10 +997,12 @@ namespace MiniScreenHelper
             }
 
             IntPtr fg = Native.GetForegroundWindow();
+            bool browserActive = IsBrowserWindow(fg);
 
             foreach (IntPtr hwnd in current)
             {
                 if (!Native.IsWindow(hwnd) || !Native.IsWindowVisible(hwnd)) continue;
+                bool isNativePip = IsNativePipHwnd(hwnd);
 
                 if (_dwmOverlayMode)
                 {
@@ -994,6 +1026,7 @@ namespace MiniScreenHelper
                     if (ov.IsHandleCreated)
                     {
                         ownHandles.Add(ov.Handle);
+                        if (isNativePip && browserActive && !forceNow) continue;
                         bool covered = IsCoveredInZOrder(ov.Handle, ownHandles);
                         if (forceNow || covered)
                         {
@@ -1012,6 +1045,10 @@ namespace MiniScreenHelper
                     }
 
                     ApplyWindowStyles(hwnd);
+
+                    // For native Chrome PiP, stay hands-off while user works inside Chrome itself.
+                    // For [MiniScreen] multi-windows, keep them pinned above Chrome tabs too!
+                    if (isNativePip && browserActive && !forceNow) continue;
 
                     bool notTopmostYet = (Native.GetExStyle(hwnd) & Native.WS_EX_TOPMOST) == 0;
                     bool covered = (fg != hwnd) && IsCoveredInZOrder(hwnd, ownHandles);
@@ -1212,7 +1249,7 @@ namespace MiniScreenHelper
 
                     int count = _activeWindows.Count;
                     json = string.Format(
-                        "{{\"ok\":true,\"version\":\"2.0.0\",\"windowCount\":{0},\"pipDetected\":{1},\"topmostLock\":{2},\"dwmOverlayMode\":{3},\"forceDwmLayer\":{4},\"clickThrough\":{5},\"opacityPercent\":{6},\"autostart\":{7},\"raiseCount\":{8}}}",
+                        "{{\"ok\":true,\"version\":\"2.1.0\",\"windowCount\":{0},\"pipDetected\":{1},\"topmostLock\":{2},\"dwmOverlayMode\":{3},\"forceDwmLayer\":{4},\"clickThrough\":{5},\"opacityPercent\":{6},\"autostart\":{7},\"raiseCount\":{8}}}",
                         count,
                         count > 0 ? "true" : "false",
                         _topmostLock ? "true" : "false",

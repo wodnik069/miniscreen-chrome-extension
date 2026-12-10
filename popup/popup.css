@@ -729,6 +729,26 @@ body::-webkit-scrollbar-thumb,
   background: #ffffff;
 }
 
+/* Mode selector block */
+.mode-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.mode-seg {
+  display: flex;
+  width: 100%;
+}
+
+.mode-seg .mode-btn {
+  flex: 1;
+  height: 28px;
+  white-space: nowrap;
+}
+
 /* Position selector */
 .pos-row {
   display: flex;

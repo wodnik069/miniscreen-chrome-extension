@@ -1,8 +1,9 @@
 'use strict';
 
-const EXPECTED_WORKER_VERSION = '2.0.1';
+const EXPECTED_WORKER_VERSION = '2.1.0';
 
 const DEFAULT_SETTINGS = {
+  windowMode: 'pip', // 'pip' (чистое мини-окно без рамки) | 'multi' (несколько отдельных окон)
   showHoverButton: true,
   buttonPosition: 'top-center',
   disabledSites: [],
@@ -44,8 +45,11 @@ const els = {
   speedPills: Array.from(document.querySelectorAll('.speed-pill')),
   feedbackBanner: document.getElementById('feedback-banner'),
   tabsSection: document.getElementById('tabs-section'),
+  tabsSectionTitle: document.getElementById('tabs-section-title'),
   tabsCount: document.getElementById('tabs-count'),
   tabsList: document.getElementById('tabs-list'),
+  modeBtns: Array.from(document.querySelectorAll('.mode-btn')),
+  modeHint: document.getElementById('mode-hint'),
   optHoverBtn: document.getElementById('opt-hoverbtn'),
   posRow: document.getElementById('pos-row'),
   posBtns: Array.from(document.querySelectorAll('.pos-btn')),
@@ -63,6 +67,47 @@ const els = {
   hlpPinNow: document.getElementById('hlp-pin-now'),
   opBtns: Array.from(document.querySelectorAll('.op-btn')),
 };
+
+// Self-contained synchronous native PiP toggle injected directly on click (preserves user activation!)
+function injectedToggleNativePiPFromPopup() {
+  if (typeof window.__miniScreenTriggerFromGesture === 'function') {
+    return window.__miniScreenTriggerFromGesture();
+  }
+  if (!document.pictureInPictureEnabled) {
+    return { ok: false, reason: 'unsupported', hadVideo: false };
+  }
+  if (document.pictureInPictureElement) {
+    return document
+      .exitPictureInPicture()
+      .then(() => ({ ok: true, action: 'exited', hadVideo: true }))
+      .catch((err) => ({ ok: false, reason: err.name, message: err.message, hadVideo: true }));
+  }
+
+  const videos = Array.from(document.querySelectorAll('video')).filter((v) => {
+    const r = v.getBoundingClientRect();
+    return v.readyState >= 1 && r.width >= 60 && r.height >= 40;
+  });
+  if (!videos.length) return { ok: false, reason: 'no-video', hadVideo: false };
+
+  videos.sort((a, b) => {
+    const score = (v) => {
+      const r = v.getBoundingClientRect();
+      return (!v.paused && !v.ended ? 1e7 : 0) + (!v.muted && v.volume > 0 ? 5e6 : 0) + r.width * r.height;
+    };
+    return score(b) - score(a);
+  });
+
+  const video = videos[0];
+  try {
+    video.disablePictureInPicture = false;
+    video.removeAttribute('disablepictureinpicture');
+  } catch (_) {}
+
+  return video
+    .requestPictureInPicture()
+    .then(() => ({ ok: true, action: 'entered', hadVideo: true }))
+    .catch((err) => ({ ok: false, reason: err.name, message: err.message, hadVideo: true }));
+}
 
 function showFeedback(text, isError = false) {
   clearTimeout(feedbackTimer);
@@ -106,18 +151,27 @@ function renderHero(entry) {
 
   const m = entry.media;
   const plat = getPlatformMeta(entry.host || m.host);
+  const isActive = Boolean(entry.inPiP || entry.inMiniWindow);
+
   els.platformTag.textContent = plat.name;
   els.platformTag.className = `platform-tag ${plat.cls}`.trim();
   els.liveTag.classList.toggle('hidden', !m.isLive);
-  els.pipTag.classList.toggle('hidden', !entry.inMiniWindow);
+  els.pipTag.classList.toggle('hidden', !isActive);
+  els.pipTag.textContent = entry.inMiniWindow ? 'ОТДЕЛЬНОЕ ОКНО' : 'В МИНИ-ОКНЕ';
 
   els.videoTitle.textContent = entry.title || plat.name;
   els.videoTitle.title = entry.title || '';
 
-  els.primaryPipBtn.classList.toggle('is-active', Boolean(entry.inMiniWindow));
-  els.primaryPipLabel.textContent = entry.inMiniWindow
-    ? 'Вернуть во вкладку'
-    : 'Открыть в мини-окне';
+  els.primaryPipBtn.classList.toggle('is-active', isActive);
+  if (entry.inMiniWindow) {
+    els.primaryPipLabel.textContent = 'Вернуть во вкладку';
+  } else if (entry.inPiP) {
+    els.primaryPipLabel.textContent = 'Закрыть мини-окно';
+  } else if (settings.windowMode === 'multi') {
+    els.primaryPipLabel.textContent = 'Открыть в отдельном окне';
+  } else {
+    els.primaryPipLabel.textContent = 'Открыть в мини-окне';
+  }
 
   els.iconPlay.classList.toggle('hidden', Boolean(m.playing));
   els.iconPause.classList.toggle('hidden', !m.playing);
@@ -149,6 +203,10 @@ function renderOtherTabs(state) {
   }
 
   els.tabsSection.classList.remove('hidden');
+  els.tabsSectionTitle.textContent =
+    settings.windowMode === 'multi'
+      ? 'Вкладки с видео (можно открыть несколько)'
+      : 'Другие вкладки с видео';
   els.tabsCount.textContent = String(others.length);
   els.tabsList.innerHTML = '';
 
@@ -175,7 +233,12 @@ function renderOtherTabs(state) {
     const host = document.createElement('div');
     host.className = 'tab-host';
     const plat = getPlatformMeta(item.host);
-    host.textContent = `${plat.name}${item.inMiniWindow ? ' • В МИНИ-ОКНЕ' : ''}${item.media.isLive ? ' • LIVE' : ''}${item.media.playing ? ' • играет' : ' • пауза'}`;
+    const stateLabel = item.inMiniWindow
+      ? ' • ОТДЕЛЬНОЕ ОКНО'
+      : item.inPiP
+      ? ' • В МИНИ-ОКНЕ'
+      : '';
+    host.textContent = `${plat.name}${stateLabel}${item.media.isLive ? ' • LIVE' : ''}${item.media.playing ? ' • играет' : ' • пауза'}`;
 
     info.appendChild(name);
     info.appendChild(host);
@@ -195,12 +258,19 @@ function renderOtherTabs(state) {
       sendMediaControl(item, 'muteToggle');
     });
 
+    const isItemActive = Boolean(item.inMiniWindow || item.inPiP);
     const toggleBtn = document.createElement('button');
     toggleBtn.type = 'button';
-    toggleBtn.className = item.inMiniWindow ? 'mini-btn danger-btn' : 'mini-btn accent';
-    toggleBtn.textContent = item.inMiniWindow ? 'Вернуть' : '+ Мини-окно';
+    toggleBtn.className = isItemActive ? 'mini-btn danger-btn' : 'mini-btn accent';
+    toggleBtn.textContent = item.inMiniWindow
+      ? 'Вернуть'
+      : item.inPiP
+      ? 'Закрыть'
+      : settings.windowMode === 'multi'
+      ? '+ Окно'
+      : 'Мини-окно';
     toggleBtn.addEventListener('click', () => {
-      toggleMiniWindowTarget(item, true);
+      triggerActionOnTarget(item, true);
     });
 
     actions.appendChild(muteBtn);
@@ -211,17 +281,31 @@ function renderOtherTabs(state) {
 }
 
 function renderHeaderStatus(state) {
-  const openCount = (state && state.activeMiniWindows && state.activeMiniWindows.length) || 0;
+  const miniCount = (state && state.activeMiniWindows && state.activeMiniWindows.length) || 0;
+  const hasPip = Boolean(state && state.activePip);
+  const total = miniCount + (hasPip ? 1 : 0);
 
-  if (openCount > 0) {
+  if (total > 0) {
     els.statusBadge.classList.add('active');
     els.statusText.textContent =
-      openCount === 1 ? 'Открыто мини-окно: 1' : `Открыто мини-окон: ${openCount}`;
-    els.miniSummaryText.textContent =
-      openCount === 1
-        ? state.activeMiniWindows[0].title || '1 окно'
-        : `Открыто одновременно: ${openCount}`;
-    els.miniSummaryBanner.classList.remove('hidden');
+      total === 1 ? 'Мини-окно активно' : `Активно окон: ${total}`;
+
+    // Show summary banner whenever multiple windows exist OR active PiP/window belongs to another tab
+    const showBanner =
+      total > 1 ||
+      (hasPip && heroTarget && state.activePip.tabId !== heroTarget.tabId) ||
+      (miniCount === 1 && heroTarget && state.activeMiniWindows[0].tabId !== heroTarget.tabId);
+
+    if (showBanner) {
+      els.miniSummaryText.textContent =
+        total > 1
+          ? `Открыто одновременно: ${total}`
+          : (hasPip ? state.activePip.title : state.activeMiniWindows[0].title) || '1 окно';
+      els.returnAllBtn.textContent = miniCount > 0 ? 'Вернуть все' : 'Закрыть';
+      els.miniSummaryBanner.classList.remove('hidden');
+    } else {
+      els.miniSummaryBanner.classList.add('hidden');
+    }
   } else if (state && state.mediaTabs && state.mediaTabs.length > 0) {
     els.statusBadge.classList.remove('active');
     els.statusText.textContent = `Найдено видео: ${state.mediaTabs.length}`;
@@ -234,6 +318,15 @@ function renderHeaderStatus(state) {
 }
 
 function renderSettingsUI() {
+  const mode = settings.windowMode === 'multi' ? 'multi' : 'pip';
+  for (const btn of els.modeBtns) {
+    btn.classList.toggle('active', btn.dataset.mode === mode);
+  }
+  els.modeHint.textContent =
+    mode === 'multi'
+      ? 'Открывает 2, 3 и больше стримов одновременно в отдельных компактных окнах'
+      : 'Сразу открывает чистое мини-окно поверх экрана (без рамки браузера)';
+
   els.optHoverBtn.checked = Boolean(settings.showHoverButton);
   els.posRow.classList.toggle('hidden', !settings.showHoverButton);
 
@@ -256,38 +349,134 @@ function saveSettings(patch) {
   settings = { ...settings, ...patch };
   chrome.storage.local.set(patch);
   renderSettingsUI();
+  if (popupState) {
+    renderHero(heroTarget);
+    renderOtherTabs(popupState);
+  }
 }
 
-function toggleMiniWindowTarget(entry, fromList = false) {
+// Unified trigger supporting BOTH Native Borderless PiP ('pip') and Multi-Window ('multi')!
+// CRITICAL: For 'pip' mode, executeScript runs SYNCHRONOUSLY on the click tick (zero await before).
+function triggerActionOnTarget(entry, fromList = false) {
   if (!entry || !entry.tabId) return;
 
-  const msg = entry.inMiniWindow
-    ? { type: 'RETURN_MINI_WINDOW', tabId: entry.tabId, focusReturned: !fromList }
-    : {
+  // 1) Closing/returning an already-active window works identically regardless of current mode
+  if (entry.inMiniWindow) {
+    chrome.runtime.sendMessage(
+      { type: 'RETURN_MINI_WINDOW', tabId: entry.tabId, focusReturned: !fromList },
+      (res) => {
+        const runtimeErr = chrome.runtime.lastError && chrome.runtime.lastError.message;
+        if (runtimeErr || !res || !res.ok) {
+          showFeedback((res && res.message) || runtimeErr || 'Не удалось вернуть вкладку', true);
+          return;
+        }
+        showFeedback('Вкладка возвращена обратно');
+        refreshPopupState();
+        setTimeout(refreshHelperStatus, 240);
+      }
+    );
+    return;
+  }
+
+  if (entry.inPiP) {
+    chrome.runtime.sendMessage({ type: 'EXIT_ALL_PIP' }, () => {
+      showFeedback('Мини-окно закрыто');
+      refreshPopupState();
+      setTimeout(refreshHelperStatus, 240);
+    });
+    return;
+  }
+
+  // 2) Opening in Multi-Window mode ('multi')
+  if (settings.windowMode === 'multi') {
+    chrome.runtime.sendMessage(
+      {
         type: 'TOGGLE_MINI_WINDOW',
         tabId: entry.tabId,
         frameId: entry.frameId,
         screenHint: getScreenHint(),
         focusNewWindow: !fromList,
-      };
+      },
+      (res) => {
+        const runtimeErr = chrome.runtime.lastError && chrome.runtime.lastError.message;
+        if (runtimeErr || !res || !res.ok) {
+          if (!res && popupState && popupState.workerVersion !== EXPECTED_WORKER_VERSION) {
+            els.reloadExtBanner.classList.remove('hidden');
+            showFeedback('Нажми «Обновить» сверху, чтобы применить новую версию!', true);
+            return;
+          }
+          showFeedback((res && res.message) || runtimeErr || 'Не удалось открыть окно', true);
+          return;
+        }
+        showFeedback('Окно открыто!');
+        refreshPopupState();
+        setTimeout(refreshHelperStatus, 260);
+      }
+    );
+    return;
+  }
 
-  chrome.runtime.sendMessage(msg, (res) => {
-    const runtimeErr = chrome.runtime.lastError && chrome.runtime.lastError.message;
-    if (runtimeErr || !res || !res.ok) {
-      if (!res && popupState && popupState.workerVersion !== EXPECTED_WORKER_VERSION) {
-        els.reloadExtBanner.classList.remove('hidden');
-        showFeedback('Нажми «Обновить» сверху, чтобы перезагрузить фоновый скрипт расширения!', true);
+  // 3) Opening in Native Borderless PiP mode ('pip', default!) — ZERO await before executeScript!
+  if (popupState && popupState.activePip && popupState.activePip.tabId !== entry.tabId) {
+    chrome.runtime.sendMessage({ type: 'EXIT_OTHER_TABS_PIP', keepTabId: entry.tabId });
+  }
+
+  const isCurrentTab =
+    popupState && popupState.activeTab && popupState.activeTab.tabId === entry.tabId;
+
+  const target =
+    typeof entry.frameId === 'number'
+      ? { tabId: entry.tabId, frameIds: [entry.frameId] }
+      : { tabId: entry.tabId, allFrames: true };
+
+  chrome.scripting
+    .executeScript({
+      target,
+      func: injectedToggleNativePiPFromPopup,
+    })
+    .then((results) => {
+      const res = results && results.find((r) => r && r.result)?.result;
+      if (res && res.ok) {
+        showFeedback(res.action === 'exited' ? 'Мини-окно закрыто' : 'Мини-окно открыто!');
+        refreshPopupState();
+        setTimeout(refreshHelperStatus, 220);
         return;
       }
-      showFeedback((res && res.message) || runtimeErr || 'Не удалось переключить мини-окно', true);
-      return;
-    }
-    showFeedback(
-      res.action === 'returned' ? 'Вкладка возвращена обратно' : 'Мини-окно открыто!'
-    );
-    refreshPopupState();
-    setTimeout(refreshHelperStatus, 260);
-  });
+
+      if (!isCurrentTab) {
+        chrome.runtime.sendMessage(
+          {
+            type: 'FOCUS_TAB_AND_PROMPT',
+            tabId: entry.tabId,
+            windowId: entry.windowId,
+            frameId: entry.frameId,
+          },
+          () => window.close()
+        );
+      } else if (res && (res.promptShown || res.reason === 'NotAllowedError')) {
+        window.close();
+      } else {
+        showFeedback(
+          (res && res.message) || 'Нажми кнопку «Мини-окно» поверх самого видео.',
+          true
+        );
+      }
+    })
+    .catch(() => {
+      if (!isCurrentTab) {
+        chrome.runtime.sendMessage(
+          {
+            type: 'FOCUS_TAB_AND_PROMPT',
+            tabId: entry.tabId,
+            windowId: entry.windowId,
+            frameId: entry.frameId,
+          },
+          () => window.close()
+        );
+      } else {
+        showFeedback('Не удалось получить доступ к видео на этой вкладке.', true);
+      }
+    });
 }
 
 function sendMediaControl(entry, action, value) {
@@ -302,7 +491,11 @@ function sendMediaControl(entry, action, value) {
     },
     (res) => {
       if (res && res.media && heroTarget && heroTarget.tabId === entry.tabId) {
-        heroTarget = { ...heroTarget, media: { ...res.media, inMiniWindow: heroTarget.inMiniWindow } };
+        heroTarget = {
+          ...heroTarget,
+          inPiP: Boolean(res.media.inPiP),
+          media: { ...res.media, inMiniWindow: heroTarget.inMiniWindow },
+        };
         renderHero(heroTarget);
       } else {
         refreshPopupState();
@@ -319,15 +512,16 @@ function refreshPopupState() {
       'hidden',
       state.workerVersion === EXPECTED_WORKER_VERSION
     );
-    renderHeaderStatus(state);
 
     const primary =
       state.activeTabMedia ||
+      state.activePip ||
       (state.activeMiniWindows && state.activeMiniWindows[0]) ||
       (state.mediaTabs && state.mediaTabs[0]) ||
       null;
 
     renderHero(primary);
+    renderHeaderStatus(state);
     renderOtherTabs(state);
     renderSettingsUI();
   });
@@ -385,7 +579,7 @@ els.reloadExtBtn.addEventListener('click', () => {
 
 els.returnAllBtn.addEventListener('click', () => {
   chrome.runtime.sendMessage({ type: 'RETURN_ALL_MINI_WINDOWS' }, () => {
-    showFeedback('Все мини-окна возвращены во вкладки');
+    showFeedback('Все мини-окна закрыты / возвращены');
     refreshPopupState();
     setTimeout(refreshHelperStatus, 250);
   });
@@ -393,7 +587,7 @@ els.returnAllBtn.addEventListener('click', () => {
 
 els.primaryPipBtn.addEventListener('click', () => {
   if (!heroTarget) return;
-  toggleMiniWindowTarget(heroTarget);
+  triggerActionOnTarget(heroTarget, false);
 });
 
 els.ctrlPlay.addEventListener('click', () => {
@@ -428,6 +622,12 @@ for (const pill of els.speedPills) {
     const rate = Number(pill.dataset.rate);
     if (!heroTarget || !Number.isFinite(rate)) return;
     sendMediaControl(heroTarget, 'setRate', rate);
+  });
+}
+
+for (const btn of els.modeBtns) {
+  btn.addEventListener('click', () => {
+    saveSettings({ windowMode: btn.dataset.mode });
   });
 }
 

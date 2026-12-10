@@ -28,11 +28,11 @@
       </button>
     </header>
 
-    <!-- Stale Service Worker Reload Banner (appears if Chrome hasn't reloaded updated background.js yet) -->
+    <!-- Stale Service Worker Reload Banner -->
     <div id="reload-ext-banner" class="other-pip-banner hidden">
       <div class="other-pip-info">
         <span class="other-pip-label">Доступно обновление</span>
-        <span class="other-pip-title">Перезагрузи расширение для v2.0.1</span>
+        <span class="other-pip-title">Перезагрузи расширение для v2.1.0</span>
       </div>
       <button id="reload-ext-btn" class="mini-btn accent" type="button">Обновить</button>
     </div>
@@ -131,10 +131,10 @@
       <div id="feedback-banner" class="feedback-banner hidden"></div>
     </section>
 
-    <!-- Other Open Media Tabs (Multi-Window Launcher!) -->
+    <!-- Other Open Media Tabs -->
     <section id="tabs-section" class="card tabs-section hidden">
       <div class="section-header">
-        <span class="section-title">Вкладки с видео (можно открыть несколько)</span>
+        <span id="tabs-section-title" class="section-title">Другие вкладки с видео</span>
         <span id="tabs-count" class="count-pill">0</span>
       </div>
       <div id="tabs-list" class="tabs-list"></div>
@@ -201,10 +201,19 @@
       </div>
     </section>
 
-    <!-- Clean Settings (No Auto-PiP / Auto-Return) -->
+    <!-- Clean Settings -->
     <section class="card settings-card">
       <div class="section-header">
         <span class="section-title">Настройки</span>
+      </div>
+
+      <div class="mode-block">
+        <span class="toggle-title">Режим открытия</span>
+        <div class="seg-control mode-seg">
+          <button class="seg-btn mode-btn active" data-mode="pip" type="button">Мини-окно (PiP)</button>
+          <button class="seg-btn mode-btn" data-mode="multi" type="button">Несколько окон</button>
+        </div>
+        <span id="mode-hint" class="toggle-sub">Сразу открывает чистое мини-окно поверх экрана (без рамки браузера)</span>
       </div>
 
       <label class="toggle-row">

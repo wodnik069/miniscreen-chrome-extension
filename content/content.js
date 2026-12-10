@@ -5,6 +5,7 @@
   window.__miniScreenContentLoaded = true;
 
   const DEFAULT_SETTINGS = {
+    windowMode: 'pip', // 'pip' (чистое мини-окно) | 'multi' (несколько отдельных окон)
     showHoverButton: true,
     buttonPosition: 'top-center', // 'top-center' | 'top-right' | 'bottom-right'
     disabledSites: [],
@@ -17,24 +18,32 @@
   let siteDisabled = false;
   let dismissedForSession = false;
 
-  // Mini-window Cinema Fill state (top frame only)
+  // Multi-window Cinema Fill state
   let inMiniWindow = false;
   let miniVideoFrameId = 0;
   let activePlayerEl = null;
   let titleObserver = null;
 
+  // Native PiP state
   const trackedVideos = new WeakSet();
+  const pendingRestoreVideos = new Set();
+  const videoLastPlayingAt = new WeakMap();
+  const videoNeedsResumeOnReturn = new WeakMap();
+  let activePipVideo = null;
+  let lastManualPipRequestAt = 0;
 
-  // Floating hover button state
+  // Floating hover button & gesture prompt state
   let overlayHost = null;
   let overlayShadow = null;
   let hoverPill = null;
   let hoverLabel = null;
   let hoverIconEnter = null;
   let hoverIconExit = null;
+  let gestureOverlay = null;
   let hoveredVideo = null;
   let isPointerOverPill = false;
   let hidePillTimer = null;
+  let gestureDismissTimer = null;
   let lastPointerMoveAt = 0;
   let lastPointer = { x: -1, y: -1 };
   let lastReportedSignature = '';
@@ -58,6 +67,7 @@
     if ((!settings.showHoverButton || siteDisabled) && !inMiniWindow) {
       hideHoverButton(true);
     }
+    updateHoverButtonLabel();
   }
 
   function loadSettings() {
@@ -76,19 +86,20 @@
     chrome.storage.onChanged.addListener((changes, area) => {
       if (area !== 'local') return;
       for (const [key, { newValue }] of Object.entries(changes)) {
-        if (key in DEFAULT_SETTINGS) {
-          settings[key] = newValue;
-        }
+        if (key in DEFAULT_SETTINGS) settings[key] = newValue;
       }
       applySettings();
-      if (hoveredVideo && (inMiniWindow || (settings.showHoverButton && !siteDisabled && !dismissedForSession))) {
+      if (
+        (inMiniWindow || hoveredVideo) &&
+        (inMiniWindow || (settings.showHoverButton && !siteDisabled && !dismissedForSession))
+      ) {
         positionHoverButton(hoveredVideo);
       }
     });
   } catch (_) {}
 
   // =========================================================================
-  // Video Discovery
+  // Video Discovery & Surface Restoration (for Native PiP mode)
   // =========================================================================
 
   function collectVideos(root = document, out = []) {
@@ -107,6 +118,56 @@
     return out;
   }
 
+  function restoreVideoSurface(video, opts = {}) {
+    if (!video || !video.isConnected) return;
+    if (document.pictureInPictureElement === video) return;
+
+    const tryResume = Boolean(opts.tryResume);
+    try {
+      const prevTransform = video.style.transform;
+      video.style.transform = 'translateZ(0.001px)';
+      void video.offsetHeight;
+      video.style.transform = prevTransform;
+    } catch (_) {}
+
+    try {
+      window.dispatchEvent(new Event('resize'));
+    } catch (_) {}
+
+    const isLive = detectLiveStream(video);
+    const lastPlayAt = videoLastPlayingAt.get(video) || 0;
+    const shouldResume = Boolean(videoNeedsResumeOnReturn.get(video)) || Date.now() - lastPlayAt < 15000;
+
+    if (video.paused && !video.ended && video.readyState >= 2) {
+      if (tryResume && shouldResume) {
+        videoNeedsResumeOnReturn.delete(video);
+        video.play().catch(() => {});
+      } else if (!isLive && Number.isFinite(video.currentTime)) {
+        try {
+          const t = video.currentTime;
+          video.currentTime = t;
+        } catch (_) {}
+      }
+    } else if (!video.paused) {
+      videoNeedsResumeOnReturn.delete(video);
+    }
+  }
+
+  function scheduleRestoreForVideo(video, tryResume = false) {
+    if (!video || !video.isConnected) return;
+    if (document.visibilityState === 'visible') {
+      pendingRestoreVideos.delete(video);
+      restoreVideoSurface(video, { tryResume });
+      setTimeout(() => {
+        if (document.visibilityState === 'visible' && document.pictureInPictureElement !== video) {
+          restoreVideoSurface(video, { tryResume: false });
+        }
+      }, 160);
+    } else {
+      pendingRestoreVideos.add(video);
+    }
+  }
+
   function unlockVideo(video) {
     if (!video) return;
     try {
@@ -116,24 +177,63 @@
       }
     } catch (_) {}
 
+    if (!video.paused && !video.ended) {
+      videoLastPlayingAt.set(video, Date.now());
+    }
+
     if (trackedVideos.has(video)) return;
     trackedVideos.add(video);
 
-    // Block Chrome's browser-initiated hidden Auto-PiP completely
     video.addEventListener('enterpictureinpicture', () => {
-      if (document.visibilityState === 'hidden') {
+      // Never allow Chrome's automatic hidden-tab Auto-PiP!
+      if (document.visibilityState === 'hidden' && Date.now() - lastManualPipRequestAt > 3000) {
         document.exitPictureInPicture().catch(() => {});
+        return;
       }
+      activePipVideo = video;
+      pendingRestoreVideos.delete(video);
+      if (!video.paused && !video.ended) {
+        videoLastPlayingAt.set(video, Date.now());
+        videoNeedsResumeOnReturn.set(video, true);
+      }
+      dismissGesturePrompt();
+      updateHoverButtonLabel();
+      reportStateToBackground(true);
     });
 
-    const onMediaChange = () => reportStateToBackground(false);
+    video.addEventListener('leavepictureinpicture', () => {
+      if (activePipVideo === video) activePipVideo = null;
+      updateHoverButtonLabel();
+      reportStateToBackground(true);
+      scheduleRestoreForVideo(video, true);
+    });
+
+    const markPlaying = () => {
+      if (!video.paused && !video.ended) {
+        videoLastPlayingAt.set(video, Date.now());
+      }
+    };
+    const onMediaChange = () => {
+      markPlaying();
+      reportStateToBackground(false);
+    };
     video.addEventListener('play', onMediaChange);
     video.addEventListener('playing', onMediaChange);
-    video.addEventListener('pause', onMediaChange);
-    video.addEventListener('ended', onMediaChange);
-    video.addEventListener('volumechange', onMediaChange);
-    video.addEventListener('loadedmetadata', onMediaChange);
+    video.addEventListener('timeupdate', markPlaying);
+    video.addEventListener('pause', () => reportStateToBackground(false));
+    video.addEventListener('ended', () => reportStateToBackground(false));
+    video.addEventListener('volumechange', () => reportStateToBackground(false));
+    video.addEventListener('loadedmetadata', () => reportStateToBackground(false));
   }
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible') return;
+    if (pendingRestoreVideos.size > 0) {
+      const list = Array.from(pendingRestoreVideos);
+      pendingRestoreVideos.clear();
+      for (const v of list) scheduleRestoreForVideo(v, true);
+    }
+  });
 
   function isVideoVisible(video, minW = 80, minH = 50) {
     if (!video || !video.isConnected) return false;
@@ -148,6 +248,7 @@
 
   function scoreVideo(video) {
     if (!video || !video.isConnected) return -1;
+    if (video === document.pictureInPictureElement) return 100_000_000;
     const rect = video.getBoundingClientRect();
     if (rect.width < 60 || rect.height < 40) return -1;
     if (video.readyState === 0 && !video.currentSrc && !video.srcObject) return -1;
@@ -171,7 +272,6 @@
     const videos = collectVideos(document);
     let best = null;
     let bestScore = -1;
-
     for (const v of videos) {
       unlockVideo(v);
       const s = scoreVideo(v);
@@ -196,18 +296,16 @@
   }
 
   function getBestVideoSummary() {
-    const video = findBestVideo();
+    const pipEl = document.pictureInPictureElement;
+    const video = pipEl || findBestVideo();
     if (!video) {
-      return {
-        hasVideo: false,
-        inMiniWindow,
-        host: hostname,
-      };
+      return { hasVideo: false, inPiP: false, inMiniWindow, host: hostname };
     }
 
     const rect = video.getBoundingClientRect();
     return {
       hasVideo: true,
+      inPiP: document.pictureInPictureElement === video,
       inMiniWindow,
       playing: !video.paused && !video.ended,
       muted: Boolean(video.muted || video.volume === 0),
@@ -228,33 +326,104 @@
   function reportStateToBackground(force = false) {
     try {
       const summary = getBestVideoSummary();
-      const signature = `${summary.hasVideo}|${summary.playing}|${summary.muted}`;
+      const signature = `${summary.hasVideo}|${summary.inPiP}|${summary.playing}|${summary.muted}`;
       if (!force && signature === lastReportedSignature) return;
       lastReportedSignature = signature;
-
-      chrome.runtime
-        .sendMessage({
-          type: 'FRAME_MEDIA_UPDATE',
-          payload: summary,
-        })
-        .catch(() => {});
+      chrome.runtime.sendMessage({ type: 'FRAME_MEDIA_UPDATE', payload: summary }).catch(() => {});
     } catch (_) {}
   }
 
+  // Synchronous native borderless PiP toggle (preserves transient user activation!)
+  function toggleNativePiP(targetVideo) {
+    if (!document.pictureInPictureEnabled) {
+      return Promise.resolve({
+        ok: false,
+        reason: 'unsupported',
+        message: 'Picture-in-Picture отключён в браузере',
+        hadVideo: Boolean(targetVideo),
+      });
+    }
+
+    const currentPip = document.pictureInPictureElement;
+    if (currentPip && (!targetVideo || targetVideo === currentPip)) {
+      return document
+        .exitPictureInPicture()
+        .then(() => {
+          scheduleRestoreForVideo(currentPip, true);
+          chrome.runtime.sendMessage({ type: 'EXIT_ALL_PIP' }).catch(() => {});
+          return { ok: true, action: 'exited', hadVideo: true };
+        })
+        .catch((err) => ({
+          ok: false,
+          reason: err.name || 'Error',
+          message: err.message,
+          hadVideo: true,
+        }));
+    }
+
+    const video = targetVideo || findBestVideo();
+    if (!video) {
+      return Promise.resolve({
+        ok: false,
+        reason: 'no-video',
+        message: 'Видео на странице не найдено',
+        hadVideo: false,
+      });
+    }
+
+    unlockVideo(video);
+    lastManualPipRequestAt = Date.now();
+
+    let promise;
+    try {
+      promise = video.requestPictureInPicture();
+    } catch (err) {
+      if (err && err.name === 'NotAllowedError') showGesturePrompt(video);
+      return Promise.resolve({
+        ok: false,
+        reason: (err && err.name) || 'Error',
+        message: (err && err.message) || String(err),
+        promptShown: err && err.name === 'NotAllowedError',
+        hadVideo: true,
+      });
+    }
+
+    return promise
+      .then(() => ({ ok: true, action: 'entered', hadVideo: true }))
+      .catch((err) => {
+        if (err && err.name === 'NotAllowedError') showGesturePrompt(video);
+        return {
+          ok: false,
+          reason: (err && err.name) || 'Error',
+          message: (err && err.message) || String(err),
+          promptShown: err && err.name === 'NotAllowedError',
+          hadVideo: true,
+        };
+      });
+  }
+
+  window.__miniScreenTriggerFromGesture = function () {
+    return toggleNativePiP(null);
+  };
+
+  window.__miniScreenForceRestoreAfterExit = function (vid) {
+    const target = vid || activePipVideo || findBestVideo();
+    if (target) scheduleRestoreForVideo(target, true);
+    updateHoverButtonLabel();
+    reportStateToBackground(true);
+  };
+
   // =========================================================================
-  // Cinema Fill Mode (Edge-to-Edge Player inside Independent Mini-Window)
+  // Cinema Fill Mode (Multi-Window Mode)
   // =========================================================================
 
   function findPlayerContainer(video) {
     if (!video || !video.isConnected) return null;
-
-    // 1) Known site-specific player containers (preserves player controls, hides chat/sidebars)
     const known = video.closest(
       '#movie_player, [data-a-target="video-player"], .video-player__container, #video-player, [data-testid="video-player"], .video-js, .html5-video-player, .plyr, .jwplayer'
     );
     if (known) return known;
 
-    // 2) Universal bounding-box climb: grabs immediate wrapper containing player controls
     const vRect = video.getBoundingClientRect();
     if (vRect.width < 60 || vRect.height < 40) return video;
 
@@ -307,9 +476,8 @@
   }
 
   function ensureCinemaStyle() {
-    let style = document.getElementById(CINEMA_STYLE_ID);
-    if (style) return;
-    style = document.createElement('style');
+    if (document.getElementById(CINEMA_STYLE_ID)) return;
+    const style = document.createElement('style');
     style.id = CINEMA_STYLE_ID;
     style.textContent = `
       html.miniscreen-mini,
@@ -398,20 +566,14 @@
 
   function tagPlayerForCinema() {
     clearCinemaTags();
-
     let target = null;
     const video = findBestVideo();
-    if (video && miniVideoFrameId === 0) {
-      target = findPlayerContainer(video);
-    }
-    if (!target) {
-      target = findLargestIframe() || (video ? findPlayerContainer(video) : null);
-    }
+    if (video && miniVideoFrameId === 0) target = findPlayerContainer(video);
+    if (!target) target = findLargestIframe() || (video ? findPlayerContainer(video) : null);
     if (!target) return false;
 
     activePlayerEl = target;
     target.setAttribute('data-miniscreen-player', '1');
-
     let p = target.parentElement;
     while (p && p !== document.documentElement) {
       p.setAttribute('data-miniscreen-ancestor', '1');
@@ -468,7 +630,7 @@
     setTimeout(triggerResize, 120);
   }
 
-  function requestToggleMiniWindow() {
+  function requestToggleMultiWindow() {
     const screenHint = {
       availLeft: typeof window.screen.availLeft === 'number' ? window.screen.availLeft : 0,
       availTop: typeof window.screen.availTop === 'number' ? window.screen.availTop : 0,
@@ -484,7 +646,7 @@
   }
 
   // =========================================================================
-  // Shadow DOM Floating Hover Button
+  // Shadow DOM Floating Hover Button & Gesture Fallback Banner
   // =========================================================================
 
   function ensureOverlayUI() {
@@ -536,19 +698,12 @@
         border-color: rgba(167, 139, 250, 0.65);
         box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55), 0 0 16px rgba(139, 92, 246, 0.35);
       }
-      .ms-pill:active {
-        transform: scale(0.97);
-      }
+      .ms-pill:active { transform: scale(0.97); }
       .ms-pill.active-mini {
         background: linear-gradient(135deg, rgba(124, 58, 237, 0.92), rgba(14, 165, 233, 0.92));
         border-color: rgba(255, 255, 255, 0.35);
       }
-      .ms-icon {
-        width: 16px;
-        height: 16px;
-        display: block;
-        flex-shrink: 0;
-      }
+      .ms-icon { width: 16px; height: 16px; display: block; flex-shrink: 0; }
       .ms-dismiss {
         display: inline-flex;
         align-items: center;
@@ -565,19 +720,36 @@
         line-height: 1;
         cursor: pointer;
         padding: 0;
-        transition: background 120ms ease, color 120ms ease;
       }
-      .ms-dismiss:hover {
-        background: rgba(255, 255, 255, 0.16);
+      .ms-dismiss:hover { background: rgba(255, 255, 255, 0.16); color: #ffffff; }
+      .ms-gesture {
+        position: fixed;
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        padding: 12px 18px;
+        border-radius: 14px;
+        border: 1px solid rgba(167, 139, 250, 0.7);
+        background: linear-gradient(135deg, rgba(17, 20, 36, 0.96), rgba(34, 24, 62, 0.96));
+        backdrop-filter: blur(14px);
         color: #ffffff;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        font-size: 13.5px;
+        font-weight: 600;
+        box-shadow: 0 14px 40px rgba(0, 0, 0, 0.6), 0 0 24px rgba(139, 92, 246, 0.45);
+        cursor: pointer;
+        pointer-events: auto;
+        user-select: none;
+        z-index: 2147483647;
       }
+      .ms-gesture:hover { border-color: #38bdf8; }
     `;
 
     hoverPill = document.createElement('div');
     hoverPill.className = 'ms-pill';
     hoverPill.setAttribute('role', 'button');
     hoverPill.setAttribute('tabindex', '0');
-    hoverPill.setAttribute('title', 'Открыть видео в отдельном мини-окне (Alt+P)');
+    hoverPill.setAttribute('title', 'Открыть видео в мини-окне (Alt+P)');
 
     hoverIconEnter = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     hoverIconEnter.setAttribute('viewBox', '0 0 24 24');
@@ -649,20 +821,44 @@
       e.preventDefault();
       e.stopPropagation();
       e.stopImmediatePropagation();
-      requestToggleMiniWindow();
+
+      if (inMiniWindow) {
+        requestToggleMultiWindow();
+        return;
+      }
+      if (document.pictureInPictureElement) {
+        toggleNativePiP(document.pictureInPictureElement);
+        return;
+      }
+      if (settings.windowMode === 'multi') {
+        requestToggleMultiWindow();
+      } else {
+        // Default 'pip' mode: opens pure borderless floating mini-window immediately!
+        const target = hoveredVideo && hoveredVideo.isConnected ? hoveredVideo : findBestVideo();
+        toggleNativePiP(target);
+      }
     });
   }
 
   function updateHoverButtonLabel() {
     if (!hoverPill || !hoverLabel) return;
+    const isInPip =
+      Boolean(document.pictureInPictureElement) &&
+      (!hoveredVideo || document.pictureInPictureElement === hoveredVideo);
+
     if (inMiniWindow) {
       hoverPill.classList.add('active-mini');
       hoverLabel.textContent = 'Вернуть во вкладку';
       hoverIconEnter.style.display = 'none';
       hoverIconExit.style.display = 'block';
+    } else if (isInPip) {
+      hoverPill.classList.add('active-mini');
+      hoverLabel.textContent = 'Вернуть';
+      hoverIconEnter.style.display = 'none';
+      hoverIconExit.style.display = 'block';
     } else {
       hoverPill.classList.remove('active-mini');
-      hoverLabel.textContent = 'Мини-окно';
+      hoverLabel.textContent = settings.windowMode === 'multi' ? 'Окно' : 'Мини-окно';
       hoverIconEnter.style.display = 'block';
       hoverIconExit.style.display = 'none';
     }
@@ -683,7 +879,6 @@
     let top;
 
     if (inMiniWindow) {
-      // Inside a mini-window, show cleanly centered at the top edge
       left = (window.innerWidth - pillWidth) / 2;
       top = 10;
     } else {
@@ -732,7 +927,6 @@
     const videos = collectVideos(document);
     let candidate = null;
     let bestArea = -1;
-
     for (const v of videos) {
       if (!isVideoVisible(v, 200, 120)) continue;
       if (v.readyState === 0 && !v.currentSrc && !v.srcObject) continue;
@@ -819,6 +1013,58 @@
     { passive: true }
   );
 
+  function dismissGesturePrompt() {
+    clearTimeout(gestureDismissTimer);
+    if (gestureOverlay && gestureOverlay.isConnected) gestureOverlay.remove();
+    gestureOverlay = null;
+  }
+
+  function showGesturePrompt(video) {
+    ensureOverlayUI();
+    dismissGesturePrompt();
+
+    const target = video || findBestVideo();
+    const rect = target && target.isConnected ? target.getBoundingClientRect() : null;
+    const cx = rect && rect.width > 80 ? rect.left + rect.width / 2 : window.innerWidth / 2;
+    const cy = rect && rect.height > 60 ? rect.top + rect.height / 2 : window.innerHeight / 2;
+
+    gestureOverlay = document.createElement('button');
+    gestureOverlay.type = 'button';
+    gestureOverlay.className = 'ms-gesture';
+    gestureOverlay.style.left = `${Math.round(Math.max(140, Math.min(window.innerWidth - 140, cx)))}px`;
+    gestureOverlay.style.top = `${Math.round(Math.max(50, Math.min(window.innerHeight - 50, cy)))}px`;
+    gestureOverlay.style.transform = 'translate(-50%, -50%)';
+    gestureOverlay.innerHTML = `
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="2" y="4" width="20" height="15" rx="2.5"></rect>
+        <rect x="12" y="10.5" width="8" height="6" rx="1.4" fill="currentColor" stroke="none"></rect>
+      </svg>
+      <span>Нажмите, чтобы открыть мини-окно</span>
+    `;
+
+    gestureOverlay.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      dismissGesturePrompt();
+      toggleNativePiP(target);
+    });
+
+    overlayShadow.appendChild(gestureOverlay);
+
+    const onKey = (ev) => {
+      if (ev.key === 'Escape') {
+        dismissGesturePrompt();
+        document.removeEventListener('keydown', onKey, true);
+      }
+    };
+    document.addEventListener('keydown', onKey, true);
+
+    gestureDismissTimer = setTimeout(() => {
+      dismissGesturePrompt();
+      document.removeEventListener('keydown', onKey, true);
+    }, 8000);
+  }
+
   // =========================================================================
   // DOM Video Observer
   // =========================================================================
@@ -841,6 +1087,7 @@
     'play',
     (e) => {
       if (e.target && e.target.tagName === 'VIDEO') {
+        videoLastPlayingAt.set(e.target, Date.now());
         unlockVideo(e.target);
         reportStateToBackground(true);
       }
@@ -886,8 +1133,35 @@
     }
 
     if (message.type === 'MEDIA_CONTROL') {
-      const video = findBestVideo();
+      const video = document.pictureInPictureElement || findBestVideo();
       const action = message.action;
+
+      if (action === 'exitPiP') {
+        if (document.pictureInPictureElement) {
+          const exitingVid = document.pictureInPictureElement;
+          document
+            .exitPictureInPicture()
+            .then(() => {
+              scheduleRestoreForVideo(exitingVid, true);
+              sendResponse({ ok: true, media: getBestVideoSummary() });
+            })
+            .catch((e) => sendResponse({ ok: false, message: e.message }));
+          return true;
+        }
+        sendResponse({ ok: false, reason: 'not-in-pip' });
+        return;
+      }
+
+      if (action === 'showGesturePrompt') {
+        if (video) {
+          showGesturePrompt(video);
+          sendResponse({ ok: true });
+        } else {
+          sendResponse({ ok: false, reason: 'no-video' });
+        }
+        return;
+      }
+
       if (!video) {
         sendResponse({ ok: false, reason: 'no-video' });
         return;
@@ -936,15 +1210,13 @@
     }
   });
 
-  // Boot: restore Cinema Fill if this tab is already inside a MiniScreen window
+  // Boot
   loadSettings();
   if (window === window.top) {
     try {
       chrome.runtime.sendMessage({ type: 'GET_TAB_MINI_STATE' }, (res) => {
         if (chrome.runtime.lastError || !res) return;
-        if (res.inMiniWindow) {
-          enterMiniWindowMode(res.videoFrameId || 0);
-        }
+        if (res.inMiniWindow) enterMiniWindowMode(res.videoFrameId || 0);
       });
     } catch (_) {}
   }
