@@ -805,28 +805,28 @@
 
       .ms-minibar {
         position: fixed;
-        top: 7px;
+        top: 5px;
         left: 50%;
         display: none;
         align-items: center;
-        gap: 3px;
-        height: 28px;
-        padding: 0 5px 0 9px;
+        gap: 2px;
+        height: 24px;
+        padding: 0 4px 0 7px;
         border-radius: 999px;
-        border: 1px solid rgba(255, 255, 255, 0.2);
-        background: rgba(14, 16, 28, 0.84);
-        backdrop-filter: blur(14px);
-        -webkit-backdrop-filter: blur(14px);
+        border: 1px solid rgba(255, 255, 255, 0.18);
+        background: rgba(14, 16, 28, 0.8);
+        backdrop-filter: blur(12px);
+        -webkit-backdrop-filter: blur(12px);
         color: #f8fafc;
         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-        font-size: 11.5px;
+        font-size: 11px;
         font-weight: 600;
-        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(139, 92, 246, 0.26);
+        box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(139, 92, 246, 0.24);
         pointer-events: auto;
         user-select: none;
         opacity: 0;
-        transform: translateX(-50%) translateY(-6px) scale(0.96);
-        transition: opacity 150ms ease, transform 150ms ease;
+        transform: translateX(-50%) translateY(-5px) scale(0.96);
+        transition: opacity 140ms ease, transform 140ms ease;
         visibility: hidden;
       }
       .ms-minibar.enabled { display: inline-flex; }
@@ -838,9 +838,9 @@
       .ms-drag-handle {
         display: inline-flex;
         align-items: center;
-        gap: 5px;
-        height: 22px;
-        padding: 0 6px 0 2px;
+        gap: 4px;
+        height: 20px;
+        padding: 0 5px 0 1px;
         color: rgba(248, 250, 252, 0.92);
         cursor: grab;
         white-space: nowrap;
@@ -848,7 +848,7 @@
       .ms-drag-handle:active { cursor: grabbing; }
       .ms-bar-sep {
         width: 1px;
-        height: 14px;
+        height: 12px;
         background: rgba(255, 255, 255, 0.16);
         margin: 0 2px;
       }
@@ -856,12 +856,12 @@
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        width: 22px;
-        height: 22px;
+        width: 20px;
+        height: 20px;
         border-radius: 50%;
         border: none;
         background: transparent;
-        color: rgba(248, 250, 252, 0.82);
+        color: rgba(248, 250, 252, 0.84);
         cursor: pointer;
         padding: 0;
         transition: background 120ms ease, color 120ms ease;

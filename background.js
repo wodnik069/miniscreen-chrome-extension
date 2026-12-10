@@ -1,6 +1,6 @@
 'use strict';
 
-const WORKER_VERSION = '3.0.0';
+const WORKER_VERSION = '3.1.0';
 const DEFAULT_SETTINGS = {
   windowMode: 'multi', // 'multi' (несколько безрамочных мини-окон) | 'pip' (1 окно Chrome PiP)
   showHoverButton: true,
@@ -10,10 +10,10 @@ const DEFAULT_SETTINGS = {
 };
 
 const HELPER_URL = 'http://127.0.0.1:47891';
-// 496x356 popup -> after clipping ~76px Chrome top bar & ~16px window shadow borders,
-// the visible borderless mini-window is a crisp 16:9 ~480x270!
-const MINI_WIN_WIDTH = 496;
-const MINI_WIN_HEIGHT = 356;
+// 494x342 Chrome popup -> inside MiniWindowHost (7px shadow L/R/B + 65px top chrome hidden)
+// renders as an exact 16:9 480x270 zero-bar borderless mini-window with zero black side pillars!
+const MINI_WIN_WIDTH = 494;
+const MINI_WIN_HEIGHT = 342;
 
 const MINI_TAG_RE = /^\[MiniScreen(?:\s+#(\d+))?\]\s*/i;
 
