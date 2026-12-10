@@ -119,16 +119,34 @@
   // Video Discovery & Surface Restoration (for Native PiP mode)
   // =========================================================================
 
-  function collectVideos(root = document, out = []) {
+  let lastShadowScanAt = 0;
+  let primaryKnownVideo = null;
+  let isInteractingMini = false;
+
+  function collectVideos(root = document, out = [], allowShadow = true) {
     if (!root) return out;
     try {
       const vids = root.querySelectorAll('video');
       for (const v of vids) out.push(v);
 
-      const elements = root.querySelectorAll('*');
-      for (const el of elements) {
-        if (el.shadowRoot && el.id !== 'miniscreen-pip-host') {
-          collectVideos(el.shadowRoot, out);
+      // Fast-path: 99% of sites (Twitch, Kick, YouTube) have <video> in light DOM.
+      // Never walk all 8,000+ Twitch chat nodes via querySelectorAll('*') when light DOM already has videos!
+      if (out.length > 0 && root === document) {
+        return out;
+      }
+
+      if (allowShadow && root === document) {
+        const now = Date.now();
+        if (now - lastShadowScanAt < 3000) return out;
+        lastShadowScanAt = now;
+      }
+
+      if (allowShadow) {
+        const elements = root.querySelectorAll('*');
+        for (const el of elements) {
+          if (el.shadowRoot && el.id !== 'miniscreen-pip-host') {
+            collectVideos(el.shadowRoot, out, true);
+          }
         }
       }
     } catch (_) {}
@@ -1363,6 +1381,7 @@
       e.preventDefault();
       e.stopPropagation();
       closeMiniGear();
+      isInteractingMini = true;
       chrome.runtime.sendMessage({ type: 'DRAG_MINI_WINDOW', tag: currentMiniTag }).catch(() => {});
     });
 
@@ -1405,10 +1424,20 @@
       if (e.button !== 0) return;
       e.preventDefault();
       e.stopPropagation();
+      closeMiniGear();
+      isInteractingMini = true;
       chrome.runtime
         .sendMessage({ type: 'RESIZE_MINI_WINDOW', tag: currentMiniTag })
         .catch(() => {});
     });
+
+    const endInteract = () => {
+      if (!isInteractingMini) return;
+      isInteractingMini = false;
+      if (inMiniWindow && window === window.top) scheduleReportMetrics();
+    };
+    window.addEventListener('mouseup', endInteract, { passive: true, capture: true });
+    window.addEventListener('blur', endInteract, { passive: true });
 
     hoverPill.addEventListener('mouseenter', () => {
       isPointerOverPill = true;
@@ -1805,34 +1834,28 @@
     }
     hoverPill.style.display = '';
 
-    const pillWidth = hoverPill.offsetWidth || (inMiniWindow ? 168 : 126);
+    const pillWidth = hoverPill.offsetWidth || 126;
     const pillHeight = hoverPill.offsetHeight || 34;
     const margin = 12;
 
+    if (!video || !video.isConnected) return;
+    const rect = video.getBoundingClientRect();
+    if (rect.width < 200 || rect.height < 120) {
+      hideHoverButton(true);
+      return;
+    }
+
     let left;
     let top;
-
-    if (inMiniWindow) {
-      left = (window.innerWidth - pillWidth) / 2;
-      top = 10;
+    if (settings.buttonPosition === 'top-right') {
+      left = rect.right - pillWidth - margin;
+      top = rect.top + margin;
+    } else if (settings.buttonPosition === 'bottom-right') {
+      left = rect.right - pillWidth - margin;
+      top = rect.bottom - pillHeight - 56;
     } else {
-      if (!video || !video.isConnected) return;
-      const rect = video.getBoundingClientRect();
-      if (rect.width < 200 || rect.height < 120) {
-        hideHoverButton(true);
-        return;
-      }
-
-      if (settings.buttonPosition === 'top-right') {
-        left = rect.right - pillWidth - margin;
-        top = rect.top + margin;
-      } else if (settings.buttonPosition === 'bottom-right') {
-        left = rect.right - pillWidth - margin;
-        top = rect.bottom - pillHeight - 56;
-      } else {
-        left = rect.left + (rect.width - pillWidth) / 2;
-        top = rect.top + margin;
-      }
+      left = rect.left + (rect.width - pillWidth) / 2;
+      top = rect.top + margin;
     }
 
     left = Math.max(8, Math.min(window.innerWidth - pillWidth - 8, left));
@@ -1878,6 +1901,7 @@
   }
 
   function handlePointerMove() {
+    if (isInteractingMini) return;
     if (document.fullscreenElement) {
       hideHoverButton(true);
       hideMiniHud();
@@ -1885,6 +1909,11 @@
     }
 
     if (inMiniWindow || document.documentElement.classList.contains('miniscreen-mini')) {
+      // Fast-path: if HUD is already visible, only refresh the hide timer (zero DOM churn!)
+      if (window === window.top && miniBar && miniBar.classList.contains('visible')) {
+        scheduleHideHud();
+        return;
+      }
       hideHoverButton(true);
       if (hoverPill) hoverPill.style.display = 'none';
       if (window === window.top) {
@@ -1912,11 +1941,12 @@
   document.addEventListener(
     'mousemove',
     (e) => {
+      if (isInteractingMini) return;
       if (!inMiniWindow && (!settings.showHoverButton || siteDisabled || dismissedForSession)) return;
       lastPointer.x = e.clientX;
       lastPointer.y = e.clientY;
       const now = Date.now();
-      if (now - lastPointerMoveAt >= 32) {
+      if (now - lastPointerMoveAt >= 48) {
         lastPointerMoveAt = now;
         handlePointerMove();
       }
@@ -1950,7 +1980,7 @@
     'resize',
     () => {
       if (inMiniWindow && window === window.top) {
-        scheduleReportMetrics();
+        if (!isInteractingMini) scheduleReportMetrics();
       } else if (hoveredVideo && hoverPill && hoverPill.classList.contains('visible')) {
         positionHoverButton(hoveredVideo);
       }
@@ -2021,6 +2051,7 @@
       scanTimer = null;
       const vids = collectVideos(document);
       for (const v of vids) unlockVideo(v);
+      if (vids.length > 0) primaryKnownVideo = vids[0];
       if (inMiniWindow && window === window.top && (!activePlayerEl || !activePlayerEl.isConnected)) {
         tagPlayerForCinema();
       }
@@ -2032,6 +2063,7 @@
     'play',
     (e) => {
       if (e.target && e.target.tagName === 'VIDEO') {
+        primaryKnownVideo = e.target;
         videoLastPlayingAt.set(e.target, Date.now());
         unlockVideo(e.target);
         reportStateToBackground(true);
@@ -2041,6 +2073,21 @@
   );
 
   const observer = new MutationObserver((mutations) => {
+    // Skip high-frequency Twitch/Kick chat DOM churn once video & player are already tracked!
+    const hasStableVideo = Boolean(primaryKnownVideo && primaryKnownVideo.isConnected);
+    const hasStableMini = !inMiniWindow || Boolean(activePlayerEl && activePlayerEl.isConnected);
+    if (hasStableVideo && hasStableMini) {
+      for (const m of mutations) {
+        if (!m.addedNodes) continue;
+        for (const n of m.addedNodes) {
+          if (n.nodeType === 1 && (n.tagName === 'VIDEO' || n.tagName === 'IFRAME')) {
+            scanVideosDebounced();
+            return;
+          }
+        }
+      }
+      return;
+    }
     for (const m of mutations) {
       if (m.addedNodes && m.addedNodes.length > 0) {
         scanVideosDebounced();

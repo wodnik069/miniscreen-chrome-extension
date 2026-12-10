@@ -1,6 +1,6 @@
 'use strict';
 
-const WORKER_VERSION = '3.3.0';
+const WORKER_VERSION = '3.4.0';
 const DEFAULT_SETTINGS = {
   windowMode: 'multi', // 'multi' (несколько безрамочных мини-окон) | 'pip' (1 окно Chrome PiP)
   showHoverButton: true,
@@ -38,9 +38,9 @@ chrome.storage.onChanged.addListener((changes, area) => {
   }
 });
 
-async function helperRequest(path, method = 'GET', bodyObj = null) {
+async function helperRequest(path, method = 'GET', bodyObj = null, timeoutMs = 700) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 700);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const opts = { method, signal: controller.signal };
     if (bodyObj !== null) {
@@ -1068,7 +1068,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     const tabId = sender.tab && sender.tab.id;
     const entry = tabId ? miniWindows.get(tabId) : null;
     const tag = message.tag || (entry && entry.miniTag) || '[MiniScreen]';
-    helperRequest('/drag-start', 'POST', { tag }).then((res) => sendResponse(res));
+    helperRequest('/drag-start', 'POST', { tag }, 300).then((res) => sendResponse(res));
     return true;
   }
 
@@ -1076,7 +1076,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     const tabId = sender.tab && sender.tab.id;
     const entry = tabId ? miniWindows.get(tabId) : null;
     const tag = message.tag || (entry && entry.miniTag) || '[MiniScreen]';
-    helperRequest('/resize-start', 'POST', { tag }).then((res) => sendResponse(res));
+    helperRequest('/resize-start', 'POST', { tag }, 300).then((res) => sendResponse(res));
     return true;
   }
 

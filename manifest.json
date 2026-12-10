@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "MiniScreen — Картинка в картинке",
   "short_name": "MiniScreen",
-  "version": "3.3.0",
+  "version": "3.4.0",
   "description": "Плавающее мини-окно поверх вкладок, приложений и игр для Twitch, Kick, YouTube и любых видео.",
   "minimum_chrome_version": "111.0",
   "icons": {

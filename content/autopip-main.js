@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const MAIN_VERSION = '3.3.0';
+  const MAIN_VERSION = '3.4.0';
   if (window.__miniScreenMainVersion === MAIN_VERSION) return;
   window.__miniScreenMainVersion = MAIN_VERSION;
 
@@ -214,7 +214,20 @@
     return null;
   }
 
+  let cachedEngine = null;
+  let cachedEngineAt = 0;
+
   function findEngineInstance() {
+    if (cachedEngine && Date.now() - cachedEngineAt < 2000) {
+      return cachedEngine;
+    }
+    const found = findEngineInstanceUncached();
+    cachedEngine = found;
+    cachedEngineAt = Date.now();
+    return found;
+  }
+
+  function findEngineInstanceUncached() {
     // 1. YouTube native #movie_player API
     const yt = document.getElementById('movie_player') || document.querySelector('.html5-video-player');
     if (yt && typeof yt.getAvailableQualityLevels === 'function') {
