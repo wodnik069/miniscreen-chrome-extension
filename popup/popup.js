@@ -301,18 +301,20 @@ function saveSettings(patch) {
 function triggerPiPOnTarget(entry) {
   if (!entry || !entry.tabId) return;
 
-  // Exiting PiP never needs a user gesture — fast clean exit
+  // Exiting PiP closes ALL PiP across all tabs cleanly so no ghost window stays open
   if (entry.media && entry.media.inPiP) {
-    chrome.runtime.sendMessage(
-      {
-        type: 'CONTROL_TAB_MEDIA',
-        tabId: entry.tabId,
-        frameId: entry.frameId,
-        action: 'exitPiP',
-      },
-      () => refreshPopupState()
-    );
+    chrome.runtime.sendMessage({ type: 'EXIT_ALL_PIP' }, () => {
+      showFeedback('Мини-окно закрыто');
+      refreshPopupState();
+      refreshHelperStatus();
+    });
     return;
+  }
+
+  // If another tab currently holds PiP, tell background + helper to cleanly release it
+  // (non-blocking so we do NOT lose user activation before executeScript!)
+  if (popupState && popupState.activePip && popupState.activePip.tabId !== entry.tabId) {
+    chrome.runtime.sendMessage({ type: 'EXIT_OTHER_TABS_PIP', keepTabId: entry.tabId });
   }
 
   const isCurrentTab =
@@ -333,10 +335,8 @@ function triggerPiPOnTarget(entry) {
       const res = results && results.find((r) => r && r.result)?.result;
       if (res && res.ok) {
         showFeedback(res.action === 'exited' ? 'Мини-окно закрыто' : 'Мини-окно открыто поверх всех окон!');
-        if (res.action === 'entered') {
-          chrome.runtime.sendMessage({ type: 'HELPER_PIN_NOW', forceRescan: true });
-        }
         refreshPopupState();
+        refreshHelperStatus();
         return;
       }
 
@@ -431,8 +431,11 @@ function refreshPopupState() {
 // =========================================================================
 
 els.otherPipClose.addEventListener('click', () => {
-  if (!popupState || !popupState.activePip) return;
-  triggerPiPOnTarget(popupState.activePip);
+  chrome.runtime.sendMessage({ type: 'EXIT_ALL_PIP' }, () => {
+    showFeedback('Мини-окно закрыто');
+    refreshPopupState();
+    refreshHelperStatus();
+  });
 });
 
 els.primaryPipBtn.addEventListener('click', () => {

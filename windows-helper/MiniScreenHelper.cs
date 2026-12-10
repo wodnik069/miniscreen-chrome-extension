@@ -483,6 +483,7 @@ namespace MiniScreenHelper
         private IntPtr _styledPipHwnd = IntPtr.Zero;
         private long _originalPipExStyle = 0;
         private DateTime _lastRaiseUtc = DateTime.MinValue;
+        private DateTime _pauseUntilUtc = DateTime.MinValue;
         private int _raiseCount = 0;
 
         private ToolStripMenuItem _miStatus;
@@ -530,17 +531,16 @@ namespace MiniScreenHelper
             Native.RegisterHotKey(_msgWin.Handle, HOTKEY_CLICKTHROUGH, Native.MOD_CONTROL | Native.MOD_ALT | Native.MOD_NOREPEAT, (uint)Keys.L);
             Native.RegisterHotKey(_msgWin.Handle, HOTKEY_DWM_OVERLAY, Native.MOD_CONTROL | Native.MOD_ALT | Native.MOD_NOREPEAT, (uint)Keys.O);
 
-            // Hook Windows foreground / reorder / window show events for instant response
+            // Hook ONLY foreground / unminimize events — never EVENT_OBJECT_REORDER/SHOW
+            // (which fire during Chrome PiP teardown and extension popups).
             _winEventProc = OnWinEvent;
             uint flags = Native.WINEVENT_OUTOFCONTEXT | Native.WINEVENT_SKIPOWNPROCESS;
             TryHook(Native.EVENT_SYSTEM_FOREGROUND, Native.EVENT_SYSTEM_FOREGROUND, flags);
-            TryHook(Native.EVENT_SYSTEM_MOVESIZEEND, Native.EVENT_SYSTEM_MOVESIZEEND, flags);
             TryHook(Native.EVENT_SYSTEM_MINIMIZEEND, Native.EVENT_SYSTEM_MINIMIZEEND, flags);
-            TryHook(Native.EVENT_OBJECT_SHOW, Native.EVENT_OBJECT_REORDER, flags);
 
-            // Lightweight Z-order watchdog (120ms) so games that silently steal Z-order never keep PiP hidden
+            // Lightweight Z-order watchdog (250ms) when a non-browser app/game covers PiP
             _watchdog = new System.Windows.Forms.Timer();
-            _watchdog.Interval = 120;
+            _watchdog.Interval = 250;
             _watchdog.Tick += (s, e) => TickWatchdog(false);
             _watchdog.Start();
 
@@ -715,20 +715,33 @@ namespace MiniScreenHelper
             catch { }
         }
 
+        private bool IsBrowserWindow(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return false;
+            uint pid;
+            Native.GetWindowThreadProcessId(hwnd, out pid);
+            if (pid == 0) return false;
+            try
+            {
+                string procName = Process.GetProcessById((int)pid).ProcessName;
+                return BrowserProcs.Contains(procName);
+            }
+            catch { return false; }
+        }
+
         private void OnWinEvent(IntPtr hHook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint thread, uint time)
         {
             if (!_topmostLock) return;
             if (idObject != 0) return; // OBJID_WINDOW only
+            if (DateTime.UtcNow < _pauseUntilUtc) return;
 
             if (eventType == Native.EVENT_SYSTEM_FOREGROUND ||
-                eventType == Native.EVENT_SYSTEM_MOVESIZEEND ||
-                eventType == Native.EVENT_SYSTEM_MINIMIZEEND ||
-                eventType == Native.EVENT_OBJECT_REORDER ||
-                eventType == Native.EVENT_OBJECT_SHOW)
+                eventType == Native.EVENT_SYSTEM_MINIMIZEEND)
             {
-                // Avoid spamming if another event was handled < 25ms ago
-                if ((DateTime.UtcNow - _lastRaiseUtc).TotalMilliseconds < 25) return;
-                TickWatchdog(eventType == Native.EVENT_SYSTEM_FOREGROUND);
+                // Hands-off while user is interacting inside Chrome itself (switching tabs, popups, closing PiP)
+                if (IsBrowserWindow(hwnd)) return;
+                if ((DateTime.UtcNow - _lastRaiseUtc).TotalMilliseconds < 80) return;
+                TickWatchdog(true, false);
             }
         }
 
@@ -741,10 +754,8 @@ namespace MiniScreenHelper
             }
 
             IntPtr found = IntPtr.Zero;
-            IntPtr fallback = IntPtr.Zero;
-            Rectangle screen = Screen.PrimaryScreen.Bounds;
-
             IntPtr overlayHandle = _dwmOverlay.IsHandleCreated ? _dwmOverlay.Handle : IntPtr.Zero;
+
             Native.EnumWindows((h, l) =>
             {
                 if (!Native.IsWindowVisible(h) || Native.IsIconic(h)) return true;
@@ -776,37 +787,26 @@ namespace MiniScreenHelper
                 Native.GetWindowText(h, sbTitle, sbTitle.Capacity);
                 string title = sbTitle.ToString();
 
+                // Match ONLY real Picture-in-Picture windows by title (never Chrome popups/menus!)
                 if (MatchesPipTitle(title))
                 {
                     found = h;
                     return false;
                 }
 
-                // Fallback heuristic: borderless topmost Chromium PiP window (no caption, smaller than full screen)
-                long ex = Native.GetExStyle(h);
-                long st = Native.GetStyle(h);
-                if ((ex & Native.WS_EX_TOPMOST) != 0 && (st & Native.WS_CAPTION) == 0)
-                {
-                    Native.RECT r;
-                    if (Native.GetWindowRect(h, out r))
-                    {
-                        if (r.Width >= 140 && r.Height >= 80 &&
-                            r.Width < screen.Width * 0.85 && r.Height < screen.Height * 0.85)
-                        {
-                            if (fallback == IntPtr.Zero) fallback = h;
-                        }
-                    }
-                }
-
                 return true;
             }, IntPtr.Zero);
 
-            return found != IntPtr.Zero ? found : fallback;
+            return found;
         }
 
         private bool IsChromePipCandidate(IntPtr h)
         {
             if (h == IntPtr.Zero || !Native.IsWindow(h) || !Native.IsWindowVisible(h) || Native.IsIconic(h))
+                return false;
+
+            int cloaked = 0;
+            if (Native.DwmGetWindowAttribute(h, Native.DWMWA_CLOAKED, out cloaked, 4) == 0 && cloaked != 0)
                 return false;
 
             StringBuilder sbCls = new StringBuilder(128);
@@ -816,11 +816,7 @@ namespace MiniScreenHelper
 
             StringBuilder sbTitle = new StringBuilder(256);
             Native.GetWindowText(h, sbTitle, sbTitle.Capacity);
-            if (MatchesPipTitle(sbTitle.ToString())) return true;
-
-            long ex = Native.GetExStyle(h);
-            long st = Native.GetStyle(h);
-            return (ex & Native.WS_EX_TOPMOST) != 0 && (st & Native.WS_CAPTION) == 0;
+            return MatchesPipTitle(sbTitle.ToString());
         }
 
         private static bool MatchesPipTitle(string title)
@@ -829,8 +825,7 @@ namespace MiniScreenHelper
             string t = title.ToLowerInvariant();
             return t.Contains("картинка в картинке") ||
                    t.Contains("picture in picture") ||
-                   t.Contains("picture-in-picture") ||
-                   t.Contains("miniscreen");
+                   t.Contains("picture-in-picture");
         }
 
         /// <summary>
@@ -876,26 +871,32 @@ namespace MiniScreenHelper
 
         private void ForceRaiseWindow(IntPtr hwnd, bool forceReset)
         {
-            if (hwnd == IntPtr.Zero || !Native.IsWindow(hwnd)) return;
+            // NEVER pass SWP_SHOWWINDOW — if Chrome is hiding/closing its PiP window,
+            // SWP_SHOWWINDOW would resurrect it and leave a zombie window stuck on screen!
+            if (hwnd == IntPtr.Zero || !Native.IsWindow(hwnd) || !Native.IsWindowVisible(hwnd)) return;
 
-            const uint baseFlags = Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW;
+            const uint baseFlags = Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE;
             Native.SetWindowPos(hwnd, Native.HWND_TOPMOST, 0, 0, 0, 0, baseFlags);
 
             // If Windows 11 fullscreen/borderless Z-order promotion ignored redundant HWND_TOPMOST,
-            // execute PowerToys-style NOTOPMOST -> TOPMOST reset without stealing focus!
+            // execute PowerToys-style NOTOPMOST -> TOPMOST reset without stealing focus or forcing visibility!
             IntPtr overlayHandle = _dwmOverlay.IsHandleCreated ? _dwmOverlay.Handle : IntPtr.Zero;
-            if (forceReset || IsCoveredInZOrder(hwnd, hwnd == overlayHandle ? IntPtr.Zero : overlayHandle))
+            if (Native.IsWindowVisible(hwnd) &&
+                (forceReset || IsCoveredInZOrder(hwnd, hwnd == overlayHandle ? IntPtr.Zero : overlayHandle)))
             {
                 Native.SetWindowPos(
                     hwnd,
                     Native.HWND_NOTOPMOST,
                     0, 0, 0, 0,
                     Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | Native.SWP_NOREDRAW);
-                Native.SetWindowPos(
-                    hwnd,
-                    Native.HWND_TOPMOST,
-                    0, 0, 0, 0,
-                    baseFlags);
+                if (Native.IsWindowVisible(hwnd))
+                {
+                    Native.SetWindowPos(
+                        hwnd,
+                        Native.HWND_TOPMOST,
+                        0, 0, 0, 0,
+                        baseFlags);
+                }
             }
 
             _lastRaiseUtc = DateTime.UtcNow;
@@ -959,6 +960,8 @@ namespace MiniScreenHelper
 
         private void TickWatchdog(bool forceNow, bool forceRescan = false)
         {
+            if (DateTime.UtcNow < _pauseUntilUtc && !forceNow) return;
+
             IntPtr pip = FindChromePipWindow(forceRescan);
             bool stateChanged = (pip != _currentPipHwnd);
             _currentPipHwnd = pip;
@@ -979,13 +982,16 @@ namespace MiniScreenHelper
                 return;
             }
 
+            IntPtr fg = Native.GetForegroundWindow();
+            bool browserActive = IsBrowserWindow(fg);
+
             if (_dwmOverlayMode)
             {
                 RestorePipWindowStyles();
                 _dwmOverlay.Configure(_clickThrough, _opacityPercent);
                 _dwmOverlay.AttachTo(pip, forceRescan);
 
-                if (forceNow || forceRescan || IsCoveredInZOrder(_dwmOverlay.Handle, IntPtr.Zero))
+                if (!browserActive && (forceNow || forceRescan || IsCoveredInZOrder(_dwmOverlay.Handle, IntPtr.Zero)))
                 {
                     ForceRaiseWindow(_dwmOverlay.Handle, forceNow || forceRescan);
                     _dwmOverlay.SyncSourceBehindOverlay();
@@ -996,12 +1002,15 @@ namespace MiniScreenHelper
                 _dwmOverlay.Detach();
                 ApplyPipWindowStyles(pip);
 
-                IntPtr fg = Native.GetForegroundWindow();
+                // While user is working inside Chrome itself, let Chrome manage its own PiP & popups cleanly.
+                // Only raise over other apps/games (or when user explicitly presses Ctrl+Alt+T / Pin Now).
+                if (browserActive && !forceNow) return;
+
                 IntPtr overlayHandle = _dwmOverlay.IsHandleCreated ? _dwmOverlay.Handle : IntPtr.Zero;
                 bool covered = (fg != pip) && IsCoveredInZOrder(pip, overlayHandle);
-                if (forceNow || forceRescan || covered)
+                if (forceNow || covered)
                 {
-                    ForceRaiseWindow(pip, forceNow || forceRescan);
+                    ForceRaiseWindow(pip, forceNow);
                 }
             }
         }
@@ -1183,8 +1192,37 @@ namespace MiniScreenHelper
             {
                 try
                 {
-                    if (path == "/pin-now")
+                    if (path == "/pip-state" && req.HttpMethod == "POST")
                     {
+                        bool? active = ParseBoolField(body, "active");
+                        bool? switching = ParseBoolField(body, "switching");
+                        if (switching.HasValue && switching.Value)
+                        {
+                            // Hands-off while Chrome tears down Tab 1's PiP and opens Tab 2's PiP
+                            _pauseUntilUtc = DateTime.UtcNow.AddMilliseconds(600);
+                            _currentPipHwnd = IntPtr.Zero;
+                            RestorePipWindowStyles();
+                            _dwmOverlay.Detach();
+                            SyncMenuChecks();
+                        }
+                        else if (active.HasValue && !active.Value)
+                        {
+                            // Hands-off during close teardown so Chrome finishes closing PiP cleanly
+                            _pauseUntilUtc = DateTime.UtcNow.AddMilliseconds(900);
+                            _currentPipHwnd = IntPtr.Zero;
+                            RestorePipWindowStyles();
+                            _dwmOverlay.Detach();
+                            SyncMenuChecks();
+                        }
+                        else if (active.HasValue && active.Value)
+                        {
+                            _pauseUntilUtc = DateTime.MinValue;
+                            TickWatchdog(false, true);
+                        }
+                    }
+                    else if (path == "/pin-now")
+                    {
+                        _pauseUntilUtc = DateTime.MinValue;
                         bool? rescan = ParseBoolField(body, "forceRescan");
                         TickWatchdog(true, rescan.HasValue && rescan.Value);
                     }
@@ -1208,7 +1246,7 @@ namespace MiniScreenHelper
 
                     bool hasPip = _currentPipHwnd != IntPtr.Zero && Native.IsWindow(_currentPipHwnd);
                     json = string.Format(
-                        "{{\"ok\":true,\"version\":\"1.2.0\",\"pipDetected\":{0},\"topmostLock\":{1},\"dwmOverlayMode\":{2},\"forceDwmLayer\":{3},\"clickThrough\":{4},\"opacityPercent\":{5},\"autostart\":{6},\"raiseCount\":{7}}}",
+                        "{{\"ok\":true,\"version\":\"1.3.0\",\"pipDetected\":{0},\"topmostLock\":{1},\"dwmOverlayMode\":{2},\"forceDwmLayer\":{3},\"clickThrough\":{4},\"opacityPercent\":{5},\"autostart\":{6},\"raiseCount\":{7}}}",
                         hasPip ? "true" : "false",
                         _topmostLock ? "true" : "false",
                         _dwmOverlayMode ? "true" : "false",

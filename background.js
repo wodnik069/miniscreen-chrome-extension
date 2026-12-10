@@ -38,6 +38,43 @@ function notifyHelperPinNow(forceRescan = false) {
   helperRequest('/pin-now', 'POST', { forceRescan: Boolean(forceRescan) }).catch(() => {});
 }
 
+function notifyHelperPipState(payload) {
+  helperRequest('/pip-state', 'POST', payload || {}).catch(() => {});
+}
+
+// Guarantees NO stale or duplicate document.pictureInPictureElement remains in other tabs
+async function exitPiPInAllTabs(excludeTabId = null) {
+  try {
+    const tabs = await chrome.tabs.query({ url: ['http://*/*', 'https://*/*'] });
+    await Promise.all(
+      tabs
+        .filter((t) => t.id && t.id !== excludeTabId)
+        .map((t) =>
+          chrome.scripting
+            .executeScript({
+              target: { tabId: t.id, allFrames: true },
+              func: () => {
+                if (document.pictureInPictureElement) {
+                  const vid = document.pictureInPictureElement;
+                  return document
+                    .exitPictureInPicture()
+                    .then(() => {
+                      if (typeof window.__miniScreenForceRestoreAfterExit === 'function') {
+                        window.__miniScreenForceRestoreAfterExit(vid);
+                      }
+                      return true;
+                    })
+                    .catch(() => false);
+                }
+                return false;
+              },
+            })
+            .catch(() => {})
+        )
+    );
+  } catch (_) {}
+}
+
 // In-memory cache synced with chrome.storage.session so synchronous handlers
 // (like chrome.commands & chrome.contextMenus) never await before executeScript.
 let activePipTarget = null; // { tabId, frameId } | null
@@ -119,7 +156,6 @@ function savePipTarget(target) {
         typeof prev.frameId === 'number' ? { frameId: prev.frameId } : undefined
       )
       .catch(() => {});
-    notifyHelperPinNow(true);
   }
 }
 
@@ -206,6 +242,11 @@ function isInjectableUrl(url) {
 function triggerPiPSynchronously(tabId, preferredFrameId) {
   if (!tabId) return;
 
+  // Non-blocking: tell Windows helper to pause briefly if switching from another PiP tab
+  if (activePipTarget && activePipTarget.tabId !== tabId) {
+    notifyHelperPipState({ switching: true });
+  }
+
   const known = tabBestFrame.get(tabId);
   const frameId =
     typeof preferredFrameId === 'number' && preferredFrameId >= 0
@@ -234,27 +275,19 @@ function triggerPiPSynchronously(tabId, preferredFrameId) {
         });
       }
 
-      // If current tab has NO video at all, but another tab has an active PiP window, close that PiP
+      // If current tab has NO video at all, but another tab has an active PiP window, close ALL PiP cleanly
       if (!anySuccess && !anyHadVideo && activePipTarget && activePipTarget.tabId !== tabId) {
-        chrome.tabs
-          .sendMessage(
-            activePipTarget.tabId,
-            { type: 'MEDIA_CONTROL', action: 'exitPiP' },
-            { frameId: activePipTarget.frameId }
-          )
-          .catch(() => {});
+        notifyHelperPipState({ active: false });
+        savePipTarget(null);
+        exitPiPInAllTabs(null);
       }
     })
     .catch(() => {
-      // Restricted chrome:// page; if another tab is in PiP, exit it cleanly
+      // Restricted chrome:// page; if another tab is in PiP, exit ALL PiP cleanly
       if (activePipTarget && activePipTarget.tabId !== tabId) {
-        chrome.tabs
-          .sendMessage(
-            activePipTarget.tabId,
-            { type: 'MEDIA_CONTROL', action: 'exitPiP' },
-            { frameId: activePipTarget.frameId }
-          )
-          .catch(() => {});
+        notifyHelperPipState({ active: false });
+        savePipTarget(null);
+        exitPiPInAllTabs(null);
       }
     });
 }
@@ -380,7 +413,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   }
   if (activePipTarget && activePipTarget.tabId === tabId) {
     savePipTarget(null);
-    notifyHelperPinNow(true);
+    notifyHelperPipState({ active: false });
   } else if (activePipTarget && activePipTarget.tabId) {
     // Another tab was closed: prevent the PiP tab from auto-exiting if Chrome shifts focus to it
     chrome.tabs
@@ -390,7 +423,6 @@ chrome.tabs.onRemoved.addListener((tabId) => {
         typeof activePipTarget.frameId === 'number' ? { frameId: activePipTarget.frameId } : undefined
       )
       .catch(() => {});
-    notifyHelperPinNow(false);
   }
 });
 
@@ -599,14 +631,18 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         const isNewOwner =
           !activePipTarget || activePipTarget.tabId !== tabId || activePipTarget.frameId !== frameId;
         savePipTarget({ tabId, frameId });
-        notifyHelperPinNow(isNewOwner);
+        if (isNewOwner) {
+          // Ensure NO other tab remains stuck with a duplicate PiP state
+          exitPiPInAllTabs(tabId);
+        }
+        notifyHelperPipState({ active: true });
       } else if (
         activePipTarget &&
         activePipTarget.tabId === tabId &&
         activePipTarget.frameId === frameId
       ) {
         savePipTarget(null);
-        notifyHelperPinNow(true);
+        notifyHelperPipState({ active: false });
       }
     }
     sendResponse({ ok: true });
@@ -663,6 +699,26 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         activePip: pipEntry,
         mediaTabs,
       });
+    })();
+    return true;
+  }
+
+  if (message.type === 'EXIT_ALL_PIP') {
+    (async () => {
+      notifyHelperPipState({ active: false });
+      savePipTarget(null);
+      await exitPiPInAllTabs(null);
+      sendResponse({ ok: true });
+    })();
+    return true;
+  }
+
+  if (message.type === 'EXIT_OTHER_TABS_PIP') {
+    const keepTabId = typeof message.keepTabId === 'number' ? message.keepTabId : null;
+    (async () => {
+      notifyHelperPipState({ switching: true });
+      await exitPiPInAllTabs(keepTabId);
+      sendResponse({ ok: true });
     })();
     return true;
   }

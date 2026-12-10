@@ -410,7 +410,11 @@
     if (currentPip && (!targetVideo || targetVideo === currentPip)) {
       return document
         .exitPictureInPicture()
-        .then(() => ({ ok: true, action: 'exited', hadVideo: true }))
+        .then(() => {
+          scheduleRestoreForVideo(currentPip, true);
+          chrome.runtime.sendMessage({ type: 'EXIT_ALL_PIP' }).catch(() => {});
+          return { ok: true, action: 'exited', hadVideo: true };
+        })
         .catch((err) => ({
           ok: false,
           reason: err.name || 'Error',
@@ -472,6 +476,15 @@
   // Expose synchronous entry point for chrome.scripting.executeScript (same ISOLATED world)
   window.__miniScreenTriggerFromGesture = function () {
     return togglePiP(null, 'manual');
+  };
+
+  window.__miniScreenForceRestoreAfterExit = function (vid) {
+    const target = vid || activePipVideo || findBestVideo();
+    if (target) {
+      scheduleRestoreForVideo(target, !ownedByOtherTab);
+    }
+    updateHoverButtonLabel();
+    reportStateToBackground(true);
   };
 
   // On returning to this tab:
@@ -1021,9 +1034,13 @@
 
       if (action === 'exitPiP') {
         if (document.pictureInPictureElement) {
+          const exitingVid = document.pictureInPictureElement;
           document
             .exitPictureInPicture()
-            .then(() => sendResponse({ ok: true, media: getBestVideoSummary() }))
+            .then(() => {
+              scheduleRestoreForVideo(exitingVid, true);
+              sendResponse({ ok: true, media: getBestVideoSummary() });
+            })
             .catch((e) => sendResponse({ ok: false, message: e.message }));
           return true;
         }
