@@ -1,6 +1,6 @@
 'use strict';
 
-const EXPECTED_WORKER_VERSION = '3.4.0';
+const EXPECTED_WORKER_VERSION = '3.4.1';
 
 const DEFAULT_SETTINGS = {
   windowMode: 'multi', // 'multi' (несколько безрамочных мини-окон) | 'pip' (1 окно Chrome PiP)

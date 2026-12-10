@@ -668,6 +668,7 @@
 
   function enterMiniWindowMode(videoFrameId = 0, miniTag = '[MiniScreen]') {
     inMiniWindow = true;
+    isInteractingMini = false;
     miniVideoFrameId = typeof videoFrameId === 'number' ? videoFrameId : 0;
     currentMiniTag = miniTag || '[MiniScreen]';
 
@@ -713,6 +714,7 @@
 
   function exitMiniWindowMode() {
     inMiniWindow = false;
+    isInteractingMini = false;
     if (hoverPill) hoverPill.style.display = '';
     if (window !== window.top) return;
 
@@ -1351,8 +1353,14 @@
     (document.documentElement || document.body).appendChild(overlayHost);
 
     // Wire borderless mini-window HUD events
-    miniTopZone.addEventListener('mouseenter', () => showMiniHud());
-    miniTopZone.addEventListener('mousemove', () => showMiniHud());
+    const wakeMiniHud = (e) => {
+      if (isInteractingMini && (!e || (e.buttons & 1) === 0)) {
+        isInteractingMini = false;
+      }
+      if (!isInteractingMini) showMiniHud();
+    };
+    miniTopZone.addEventListener('mouseenter', wakeMiniHud);
+    miniTopZone.addEventListener('mousemove', wakeMiniHud);
 
     miniBar.addEventListener('mouseenter', () => {
       isPointerOverHud = true;
@@ -1437,6 +1445,8 @@
       if (inMiniWindow && window === window.top) scheduleReportMetrics();
     };
     window.addEventListener('mouseup', endInteract, { passive: true, capture: true });
+    window.addEventListener('pointerup', endInteract, { passive: true, capture: true });
+    window.addEventListener('pointercancel', endInteract, { passive: true, capture: true });
     window.addEventListener('blur', endInteract, { passive: true });
 
     hoverPill.addEventListener('mouseenter', () => {
@@ -1909,8 +1919,14 @@
     }
 
     if (inMiniWindow || document.documentElement.classList.contains('miniscreen-mini')) {
-      // Fast-path: if HUD is already visible, only refresh the hide timer (zero DOM churn!)
-      if (window === window.top && miniBar && miniBar.classList.contains('visible')) {
+      // Fast-path: if host is connected and HUD is already visible, only refresh the hide timer
+      if (
+        window === window.top &&
+        overlayHost &&
+        overlayHost.isConnected &&
+        miniBar &&
+        miniBar.classList.contains('visible')
+      ) {
         scheduleHideHud();
         return;
       }
@@ -1941,7 +1957,15 @@
   document.addEventListener(
     'mousemove',
     (e) => {
-      if (isInteractingMini) return;
+      // Self-heal if mouseup/blur was missed when releasing outside an unfocused mini-window!
+      if (isInteractingMini) {
+        if ((e.buttons & 1) === 0) {
+          isInteractingMini = false;
+          if (inMiniWindow && window === window.top) scheduleReportMetrics();
+        } else {
+          return;
+        }
+      }
       if (!inMiniWindow && (!settings.showHoverButton || siteDisabled || dismissedForSession)) return;
       lastPointer.x = e.clientX;
       lastPointer.y = e.clientY;
