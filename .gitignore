@@ -1,0 +1,9 @@
+# Built Windows helper binary (distributed via GitHub Releases or built via windows-helper/build_helper.bat)
+windows-helper/*.exe
+*.zip
+
+# OS / Editor junk
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log
