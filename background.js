@@ -1,6 +1,6 @@
 'use strict';
 
-const WORKER_VERSION = '3.5.0';
+const WORKER_VERSION = '3.5.1';
 const DEFAULT_SETTINGS = {
   windowMode: 'multi', // 'multi' (несколько безрамочных мини-окон) | 'pip' (1 окно Chrome PiP)
   showHoverButton: true,

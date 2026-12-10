@@ -281,19 +281,27 @@
     return true;
   }
 
-  function scoreVideo(video) {
+  function scoreVideo(video, allowCollapsed = false) {
     if (!video || !video.isConnected) return -1;
     if (video === document.pictureInPictureElement) return 100_000_000;
     const rect = video.getBoundingClientRect();
-    if (rect.width < 60 || rect.height < 40) return -1;
-    if (video.readyState === 0 && !video.currentSrc && !video.srcObject) return -1;
+    const hasMedia = Boolean(video.readyState >= 1 || video.currentSrc || video.srcObject);
 
-    let score = rect.width * rect.height;
+    if (!allowCollapsed) {
+      if (rect.width < 60 || rect.height < 40) return -1;
+      if (!hasMedia) return -1;
+    }
+
+    let score = Math.max(0, rect.width * rect.height);
+    if (allowCollapsed) score += 100;
+    if (hasMedia) score += 200_000;
     if (!video.paused && !video.ended) score += 10_000_000;
     if (!video.muted && video.volume > 0) score += 5_000_000;
     if (video.videoWidth > 0 && video.videoHeight > 0) score += 1_000_000;
 
     const inViewport =
+      rect.width >= 60 &&
+      rect.height >= 40 &&
       rect.bottom > 0 &&
       rect.right > 0 &&
       rect.top < window.innerHeight &&
@@ -303,13 +311,13 @@
     return score;
   }
 
-  function findBestVideo() {
+  function findBestVideo(allowCollapsed = false) {
     const videos = collectVideos(document);
     let best = null;
     let bestScore = -1;
     for (const v of videos) {
       unlockVideo(v);
-      const s = scoreVideo(v);
+      const s = scoreVideo(v, allowCollapsed);
       if (s > bestScore) {
         bestScore = s;
         best = v;
@@ -483,11 +491,15 @@
     return best;
   }
 
+  const NON_VIDEO_IFRAME_RE = /cloudflare|captcha|hcaptcha|recaptcha|doubleclick|googlesyndication|analytics|stripe|accounts\.|login|chat/i;
+
   function findLargestIframe() {
     const frames = Array.from(document.querySelectorAll('iframe'));
     let best = null;
     let bestArea = 0;
     for (const f of frames) {
+      const src = f.getAttribute('src') || '';
+      if (src && NON_VIDEO_IFRAME_RE.test(src)) continue;
       const r = f.getBoundingClientRect();
       if (r.width >= 200 && r.height >= 120) {
         const area = r.width * r.height;
@@ -648,13 +660,45 @@
     }, 55);
   }
 
+  function isTaggedPlayerHealthy() {
+    if (!activePlayerEl || !activePlayerEl.isConnected) return false;
+    if (miniVideoFrameId === 0) {
+      const hasVid =
+        activePlayerEl.tagName === 'VIDEO' || Boolean(activePlayerEl.querySelector('video'));
+      if (!hasVid) return false;
+    } else {
+      const hasFrame =
+        activePlayerEl.tagName === 'IFRAME' || Boolean(activePlayerEl.querySelector('iframe'));
+      if (!hasFrame) return false;
+    }
+    const r = activePlayerEl.getBoundingClientRect();
+    return r.width >= 100 && r.height >= 80;
+  }
+
   function tagPlayerForCinema() {
+    // Temporarily remove miniscreen-mini so content-visibility: hidden never blinds DOM discovery!
+    document.documentElement.classList.remove('miniscreen-mini');
     clearCinemaTags();
+
     let target = null;
-    const video = findBestVideo();
-    if (video && miniVideoFrameId === 0) target = findPlayerContainer(video);
-    if (!target) target = findLargestIframe() || (video ? findPlayerContainer(video) : null);
-    if (!target) return false;
+    let video = null;
+    if (miniVideoFrameId === 0) {
+      video = findBestVideo(false) || findBestVideo(true);
+      if (video) target = findPlayerContainer(video);
+      // Only fall back to iframe if literally NO <video> element exists anywhere on the page
+      if (!target) target = findLargestIframe();
+    } else {
+      target = findLargestIframe();
+      if (!target) {
+        video = findBestVideo(false) || findBestVideo(true);
+        if (video) target = findPlayerContainer(video);
+      }
+    }
+
+    if (!target) {
+      // Leave miniscreen-mini OFF until the video finishes mounting (prevents 0x0 deadlock!)
+      return false;
+    }
 
     activePlayerEl = target;
     target.setAttribute('data-miniscreen-player', '1');
@@ -663,7 +707,38 @@
       p.setAttribute('data-miniscreen-ancestor', '1');
       p = p.parentElement;
     }
+    document.documentElement.classList.add('miniscreen-mini');
+
+    // Only pause strictly secondary background preview videos once main video & player are verified!
+    if (video && activePlayerEl) {
+      for (const v of collectVideos(document, [], false)) {
+        if (v !== video && !v.paused && !activePlayerEl.contains(v)) {
+          try {
+            v.pause();
+          } catch (_) {}
+        }
+      }
+    }
     return true;
+  }
+
+  function ensureMiniPlayerReady() {
+    if (!inMiniWindow || window !== window.top) return false;
+    if (isTaggedPlayerHealthy()) {
+      document.documentElement.classList.add('miniscreen-mini');
+      return true;
+    }
+    const ok = tagPlayerForCinema();
+    if (ok) {
+      try {
+        window.dispatchEvent(new Event('resize'));
+      } catch (_) {}
+      const vid = findBestVideo(false);
+      if (vid && vid.readyState >= 2) {
+        restoreVideoSurface(vid, { tryResume: false });
+      }
+    }
+    return ok;
   }
 
   function removeStaleOverlayHosts() {
@@ -691,7 +766,6 @@
 
     ensureCinemaStyle();
     tagPlayerForCinema();
-    document.documentElement.classList.add('miniscreen-mini');
     watchMiniTitle();
     ensureOverlayUI();
     removeStaleOverlayHosts();
@@ -699,23 +773,13 @@
     setMiniHudEnabled(true);
     showMiniHud();
 
-    // Pause any hidden secondary background preview <video> elements to save CPU/GPU decode
-    const mainVid = findBestVideo();
-    for (const v of collectVideos(document, [], false)) {
-      if (v !== mainVid && !v.paused && (!activePlayerEl || !activePlayerEl.contains(v))) {
-        try {
-          v.pause();
-        } catch (_) {}
-      }
-    }
-
     // Optional Eco Mode: automatically lower stream decode to <= 480p inside small mini-windows!
     if (settings.ecoMode) {
       setTimeout(() => {
         if (!inMiniWindow) return;
         if (miniVideoFrameId === 0) requestMainWorld('SET_ECO_QUALITY');
         else relayToVideoFrame({ type: 'SET_ECO_QUALITY' });
-      }, 250);
+      }, 300);
     }
 
     reportMiniWindowMetrics();
@@ -725,20 +789,19 @@
       } catch (_) {}
     };
     triggerResize();
-    setTimeout(() => {
-      triggerResize();
-      reportMiniWindowMetrics();
-    }, 120);
-    setTimeout(() => {
-      reportMiniWindowMetrics();
-    }, 340);
-    setTimeout(() => {
-      if (inMiniWindow && (!activePlayerEl || !activePlayerEl.isConnected)) {
-        tagPlayerForCinema();
-        triggerResize();
-      }
-      reportMiniWindowMetrics();
-    }, 680);
+
+    // Self-healing retries for background/throttled tabs (e.g. 6th/7th simultaneous stream)
+    // and sites that remount their React player on narrow <768px mobile layout transitions
+    for (const delay of [160, 450, 1000, 2100]) {
+      setTimeout(() => {
+        if (!inMiniWindow) return;
+        ensureMiniPlayerReady();
+        if (delay <= 450) {
+          triggerResize();
+          reportMiniWindowMetrics();
+        }
+      }, delay);
+    }
   }
 
   function exitMiniWindowMode() {
@@ -2110,8 +2173,8 @@
       const vids = collectVideos(document);
       for (const v of vids) unlockVideo(v);
       if (vids.length > 0) primaryKnownVideo = vids[0];
-      if (inMiniWindow && window === window.top && (!activePlayerEl || !activePlayerEl.isConnected)) {
-        tagPlayerForCinema();
+      if (inMiniWindow && window === window.top && !isTaggedPlayerHealthy()) {
+        ensureMiniPlayerReady();
       }
       reportStateToBackground(false);
     }, 450);
@@ -2124,6 +2187,9 @@
         primaryKnownVideo = e.target;
         videoLastPlayingAt.set(e.target, Date.now());
         unlockVideo(e.target);
+        if (inMiniWindow && window === window.top && !isTaggedPlayerHealthy()) {
+          ensureMiniPlayerReady();
+        }
         reportStateToBackground(true);
       }
     },
@@ -2131,9 +2197,9 @@
   );
 
   const observer = new MutationObserver((mutations) => {
-    // Skip high-frequency Twitch/Kick chat DOM churn once video & player are already tracked!
+    // Skip high-frequency Twitch/Kick chat DOM churn once video & player are healthy!
     const hasStableVideo = Boolean(primaryKnownVideo && primaryKnownVideo.isConnected);
-    const hasStableMini = !inMiniWindow || Boolean(activePlayerEl && activePlayerEl.isConnected);
+    const hasStableMini = !inMiniWindow || isTaggedPlayerHealthy();
     if (hasStableVideo && hasStableMini) {
       for (const m of mutations) {
         if (!m.addedNodes) continue;
