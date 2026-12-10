@@ -162,3 +162,10 @@ flowchart LR
 │   └── Toggle_Autostart.bat              # Toggles Windows startup entry (HKCU\...\Run)
 └── CHANGELOG.md                          # Detailed engineering history (v1.0.0 → v3.8.0)
 ```
+
+---
+
+## License
+
+This project is licensed under the [MIT License](./LICENSE).
+
